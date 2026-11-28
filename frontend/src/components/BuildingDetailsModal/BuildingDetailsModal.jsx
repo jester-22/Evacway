@@ -1003,12 +1003,7 @@ export default function BuildingDetailsModal({
   }
 
   return (
-    <div
-      className="bldg-modal-backdrop"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose?.();
-      }}
-    >
+    <div className="bldg-modal-backdrop">
       {dialog}
     </div>
   );

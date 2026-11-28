@@ -421,7 +421,6 @@ export function ResidentSignUpDialog({ dialogRef, isOpen, onClose, onOpenLogin, 
       className="ew-dialog ew-signup-dialog"
       aria-labelledby="ew-signup-title"
       onClose={handleClose}
-      onClick={(event) => event.target === dialogRef.current && close()}
     >
       {submitted ? (
         <div className="ew-login ew-signup ew-signup-success">
@@ -745,7 +744,6 @@ export function LoginDialog({ dialogRef, onOpenSignUp, onLoginSuccess, notice = 
       className="ew-dialog ew-login-modal"
       aria-labelledby="ew-login-title"
       onClose={handleClose}
-      onClick={(e) => e.target === dialogRef.current && close()}
     >
       <form className="ew-login ew-modern-login" onSubmit={recoveryMode ? handleRecoverySubmit : handleSubmit}>
         {/* Header with Centered Title and Top-Right Close Button */}

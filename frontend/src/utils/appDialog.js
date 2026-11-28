@@ -253,12 +253,6 @@ function mountDialog({ title, message, tone = "info", items = [], confirmText = 
     card.appendChild(actions);
     backdrop.appendChild(card);
 
-    backdrop.addEventListener("mousedown", (e) => {
-      if (e.target === backdrop) {
-        cleanup(cancelText ? false : true);
-      }
-    });
-
     window.addEventListener("keydown", onKeyDown, true);
     document.body.appendChild(backdrop);
     confirmBtn.focus();

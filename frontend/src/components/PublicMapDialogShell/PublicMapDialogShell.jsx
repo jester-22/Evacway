@@ -107,9 +107,6 @@ export default function PublicMapDialogShell({
     <div
       ref={backdropRef}
       className="public-map-dialog-backdrop"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onCloseRef.current?.();
-      }}
     >
       {cloneElement(
         children,

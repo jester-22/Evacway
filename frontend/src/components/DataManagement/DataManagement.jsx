@@ -3299,10 +3299,9 @@ function DataManagement() {
             MODAL: EXCEL FORMAT PREVIEW & INSTRUCTIONS
             ========================================================================= */}
         {showExcelPreview && (
-          <div className="dm-modal-overlay" onClick={() => setShowExcelPreview(false)}>
+          <div className="dm-modal-overlay">
             <div
               className="dm-modal-card"
-              onClick={(e) => e.stopPropagation()}
               style={{ maxWidth: "1150px", width: "95vw", maxHeight: "90vh", display: "flex", flexDirection: "column" }}
             >
               <div className="dm-modal-header" style={{ padding: "16px 24px", borderBottom: "1px solid #e2e8f0" }}>
@@ -3490,8 +3489,8 @@ function DataManagement() {
             stagedResult?.target_barangay?.name || selectedImportBarangay?.name || "selected barangay";
 
           return (
-            <div className="dm-modal-overlay" onClick={() => !importing && setShowConfirmModal(false)}>
-              <div className="dm-modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="dm-modal-overlay">
+              <div className="dm-modal-card">
                 <div className="dm-modal-header">
                   <h4 className="dm-modal-title">Confirm Roster Import</h4>
                   <button
@@ -3562,8 +3561,8 @@ function DataManagement() {
             MODAL 2: ADD BARANGAY
             ========================================================================= */}
         {showAddModal && (
-          <div className="dm-modal-overlay" onClick={() => !addingBarangay && setShowAddModal(false)}>
-            <div className="dm-modal-card" onClick={(e) => e.stopPropagation()}>
+          <div className="dm-modal-overlay">
+            <div className="dm-modal-card">
               <div className="dm-modal-header">
                 <h4 className="dm-modal-title">Add New Barangay</h4>
                 <button
@@ -3637,8 +3636,8 @@ function DataManagement() {
             MODAL 3: EDIT BARANGAY
             ========================================================================= */}
         {editModalTarget && (
-          <div className="dm-modal-overlay" onClick={() => !savingEdit && setEditModalTarget(null)}>
-            <div className="dm-modal-card" onClick={(e) => e.stopPropagation()}>
+          <div className="dm-modal-overlay">
+            <div className="dm-modal-card">
               <div className="dm-modal-header">
                 <h4 className="dm-modal-title">Edit Barangay</h4>
                 <button
@@ -3718,8 +3717,8 @@ function DataManagement() {
             MODAL 4: DELETE BARANGAY
             ========================================================================= */}
         {deleteTarget && (
-          <div className="dm-modal-overlay" onClick={() => !deletingBarangay && setDeleteTarget(null)}>
-            <div className="dm-modal-card" onClick={(e) => e.stopPropagation()}>
+          <div className="dm-modal-overlay">
+            <div className="dm-modal-card">
               <div className="dm-modal-header">
                 <h4 className="dm-modal-title">Delete Barangay</h4>
                 <button
@@ -3775,11 +3774,10 @@ function DataManagement() {
             MODAL 5: CARRY OVER ROSTER YEAR
             ========================================================================= */}
         {carryOverTarget && (
-          <div className="dm-modal-overlay" onClick={() => !carryingOver && setCarryOverTarget(null)}>
+          <div className="dm-modal-overlay">
             <div
               className="dm-modal-card"
               style={{ maxWidth: carryOverMode === "select" ? "620px" : "480px" }}
-              onClick={(e) => e.stopPropagation()}
             >
               <div className="dm-modal-header">
                 <h4 className="dm-modal-title">

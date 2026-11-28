@@ -1437,11 +1437,6 @@ export default function ResidentRegistrations({ focusRegistrationId = null }) {
           }
         }}
         onClose={handleDialogClose}
-        onClick={(event) => {
-          if (event.target === dialogRef.current && !confirmModal) {
-            closeReview();
-          }
-        }}
       >
         {selectedRequest && (
           <div className="resident-review-shell rr-review-shell">
@@ -1948,11 +1943,6 @@ export default function ResidentRegistrations({ focusRegistrationId = null }) {
                 role="alertdialog"
                 aria-modal="true"
                 aria-labelledby="resident-confirm-title"
-                onClick={(event) => {
-                  if (event.target === event.currentTarget && !actionLoading && !resetLoading) {
-                    setConfirmModal(null);
-                  }
-                }}
               >
                 {confirmModal === "approve" && (
                   <form className="resident-confirm-card" onSubmit={approveRequest}>

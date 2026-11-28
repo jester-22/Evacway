@@ -843,16 +843,12 @@ export default function ManageProfile() {
               <div
                 className="profile-modal-backdrop"
                 role="presentation"
-                onClick={() => {
-                  if (!mfaConfirming) handleCancelMfaEnable();
-                }}
               >
                 <div
                   className="profile-modal"
                   role="dialog"
                   aria-modal="true"
                   aria-labelledby="mfa-enable-modal-title"
-                  onClick={(e) => e.stopPropagation()}
                 >
                   <div className="profile-modal-header">
                     <div className="profile-modal-title-group">
@@ -964,20 +960,12 @@ export default function ManageProfile() {
               <div
                 className="profile-modal-backdrop"
                 role="presentation"
-                onClick={() => {
-                  if (!mfaDisabling) {
-                    setMfaShowDisableForm(false);
-                    setMfaDisablePassword("");
-                    setMfaErrorMsg("");
-                  }
-                }}
               >
                 <div
                   className="profile-modal"
                   role="dialog"
                   aria-modal="true"
                   aria-labelledby="mfa-disable-modal-title"
-                  onClick={(e) => e.stopPropagation()}
                 >
                   <div className="profile-modal-header">
                     <div className="profile-modal-title-group">

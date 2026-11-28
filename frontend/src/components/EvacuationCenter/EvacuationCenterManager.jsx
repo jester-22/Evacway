@@ -1483,13 +1483,9 @@ export default function EvacuationCenterManager({
 
       {/* MOBILE FILTERS BOTTOM SHEET */}
       {mobileFiltersOpen && (
-        <div
-          className="ecm-bottom-sheet-overlay"
-          onClick={() => setMobileFiltersOpen(false)}
-        >
+        <div className="ecm-bottom-sheet-overlay">
           <div
             className="ecm-bottom-sheet"
-            onClick={(e) => e.stopPropagation()}
             role="dialog"
             aria-modal="true"
             aria-label="Filter Evacuation Centers"

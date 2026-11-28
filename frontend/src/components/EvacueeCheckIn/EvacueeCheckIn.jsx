@@ -1848,15 +1848,11 @@ export default function EvacueeCheckIn() {
         return (
         <div
           className="checkin-modal-backdrop"
-          onClick={() => setModalFamily(null)}
           role="dialog"
           aria-modal="true"
           aria-labelledby="member-modal-title"
         >
-          <div
-            className="checkin-modal-card"
-            onClick={(e) => e.stopPropagation()}
-          >
+          <div className="checkin-modal-card">
             {/* Mobile Sheet Handle */}
             <div className="checkin-modal-mobile-handle" aria-hidden="true" />
 
@@ -2048,15 +2044,11 @@ export default function EvacueeCheckIn() {
       {showManageOpModal && (
         <div
           className="checkin-modal-backdrop"
-          onClick={() => !savingSchedule && setShowManageOpModal(false)}
           role="dialog"
           aria-modal="true"
           aria-labelledby="manage-op-modal-title"
         >
-          <div
-            className="checkin-modal-card checkin-op-modal"
-            onClick={(e) => e.stopPropagation()}
-          >
+          <div className="checkin-modal-card checkin-op-modal">
             <div className="checkin-modal-header">
               <div className="checkin-modal-title-wrap">
                 <FontAwesomeIcon icon={faGear} className="checkin-op-header-icon" />
@@ -2303,15 +2295,11 @@ export default function EvacueeCheckIn() {
       {showNewOpModal && (
         <div
           className="checkin-modal-backdrop"
-          onClick={() => !savingSchedule && setShowNewOpModal(false)}
           role="dialog"
           aria-modal="true"
           aria-labelledby="new-op-modal-title"
         >
-          <div
-            className="checkin-modal-card checkin-op-modal"
-            onClick={(e) => e.stopPropagation()}
-          >
+          <div className="checkin-modal-card checkin-op-modal">
             <div className="checkin-modal-header">
               <div className="checkin-modal-title-wrap">
                 <FontAwesomeIcon icon={faBolt} className="checkin-op-header-icon" />
@@ -2538,15 +2526,11 @@ export default function EvacueeCheckIn() {
       {showExtendModal && (
         <div
           className="checkin-modal-backdrop"
-          onClick={() => !extendingSchedule && setShowExtendModal(false)}
           role="dialog"
           aria-modal="true"
           aria-labelledby="extend-modal-title"
         >
-          <div
-            className="checkin-modal-card ea-extend-modal"
-            onClick={(e) => e.stopPropagation()}
-          >
+          <div className="checkin-modal-card ea-extend-modal">
             <div className="checkin-modal-header">
               <div className="checkin-modal-title-wrap">
                 <FontAwesomeIcon icon={faClock} className="ea-extend-icon" />
@@ -2647,15 +2631,11 @@ export default function EvacueeCheckIn() {
       {filterSheetOpen && (
         <div
           className="checkin-filter-sheet-backdrop"
-          onClick={() => setFilterSheetOpen(false)}
           role="dialog"
           aria-modal="true"
           aria-labelledby="checkin-filter-sheet-title"
         >
-          <div
-            className="checkin-filter-sheet"
-            onClick={(e) => e.stopPropagation()}
-          >
+          <div className="checkin-filter-sheet">
             <div className="checkin-filter-sheet-handle" aria-hidden="true" />
 
             <div className="checkin-filter-sheet-header">

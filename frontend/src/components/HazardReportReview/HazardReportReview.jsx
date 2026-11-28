@@ -1532,13 +1532,11 @@ function HazardReportReview({ focusReportId, onOpenMap }) {
       {selected && (
         <div
           className="hr-modal-backdrop"
-          onClick={closeDrawer}
           role="presentation"
         >
           <section
             ref={drawerRef}
             className="hr-modal-dialog"
-            onClick={(e) => e.stopPropagation()}
             role="dialog"
             aria-modal="true"
             aria-labelledby="hr-incident-modal-title"
@@ -2071,11 +2069,6 @@ function HazardReportReview({ focusReportId, onOpenMap }) {
       {selected && confirmActionModal && (
         <div
           className="hr-dialog-backdrop"
-          onClick={(e) => {
-            if (e.target === e.currentTarget && !submittingAction && !reopening) {
-              setConfirmActionModal(null);
-            }
-          }}
           role="presentation"
         >
           <section
@@ -2165,9 +2158,6 @@ function HazardReportReview({ focusReportId, onOpenMap }) {
       {noticeModal && (
         <div
           className="hr-dialog-backdrop"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setNoticeModal(null);
-          }}
           role="presentation"
         >
           <section
@@ -2250,10 +2240,6 @@ function HazardReportReview({ focusReportId, onOpenMap }) {
         <div
           ref={lightboxRef}
           className="hr-lightbox-overlay"
-          onClick={(e) => {
-            e.stopPropagation();
-            setLightbox(false);
-          }}
           role="dialog"
           aria-modal="true"
           aria-label="Full size photo preview"

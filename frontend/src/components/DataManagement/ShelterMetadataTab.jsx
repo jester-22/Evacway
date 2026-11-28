@@ -854,12 +854,7 @@ export default function ShelterMetadataTab({ onNotify }) {
 
       {/* Add / Edit Modal */}
       {modalOpen && (
-        <div
-          className="dm-modal-overlay dm-meta-modal-overlay"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget && !saving) setModalOpen(false);
-          }}
-        >
+        <div className="dm-modal-overlay dm-meta-modal-overlay">
           <div
             className="dm-modal-card dm-meta-modal-card"
             role="dialog"
@@ -1153,15 +1148,7 @@ export default function ShelterMetadataTab({ onNotify }) {
 
       {/* Delete Confirmation Modal */}
       {deleteTarget && (
-        <div
-          className="dm-modal-overlay"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget && !deleting) {
-              setDeleteTarget(null);
-              setDeleteError("");
-            }
-          }}
-        >
+        <div className="dm-modal-overlay">
           <div
             className="dm-modal-card dm-meta-confirm-card"
             role="dialog"

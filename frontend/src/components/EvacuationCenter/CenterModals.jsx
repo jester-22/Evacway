@@ -42,8 +42,8 @@ export function ModalShell({ open = false, title = '', subtitle, onClose, formId
     </>
   );
   return (
-    <div className="modal-shell-overlay" role="dialog" aria-modal="true" aria-labelledby="modal-shell-title" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <section className={`modal-shell-dialog ${dialogClassName}`.trim()} onClick={(e) => e.stopPropagation()}>
+    <div className="modal-shell-overlay" role="dialog" aria-modal="true" aria-labelledby="modal-shell-title">
+      <section className={`modal-shell-dialog ${dialogClassName}`.trim()}>
         <header className="modal-shell-header">
           <div className="modal-shell-header__text">
             {title && <h2 id="modal-shell-title" className="modal-shell-title">{title}</h2>}
@@ -62,7 +62,7 @@ export function ModalShell({ open = false, title = '', subtitle, onClose, formId
 export function ConfirmCenterDialog({ open = false, title = 'Confirm', message = '', confirmText = 'Confirm', danger = false, onConfirm, onCancel }) {
   if (!open) return null;
   return (
-    <div className="modal-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) { if (onCancel) onCancel(); } }}>
+    <div className="modal-overlay">
       <div className="modal-dialog">
         <div className="modal-header">
           <h3>{title}</h3>

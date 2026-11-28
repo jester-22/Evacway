@@ -135,11 +135,6 @@ export default function RoomDetailsModal({
   return (
     <div
       className="admin-room-modal-backdrop"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) {
-          onClose?.();
-        }
-      }}
       aria-hidden={!isOpen}
     >
       <div

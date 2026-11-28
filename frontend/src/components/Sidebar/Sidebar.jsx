@@ -858,11 +858,6 @@ function Sidebar({
       {logoutConfirmOpen && (
         <div
           className={`logout-confirm-overlay ${isFadingOut ? "is-fading-out" : ""}`}
-          onClick={(event) => {
-            if (!loggingOut && event.target === event.currentTarget) {
-              cancelLogout();
-            }
-          }}
           role="presentation"
         >
           <section

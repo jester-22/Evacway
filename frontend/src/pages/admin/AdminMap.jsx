@@ -5492,8 +5492,8 @@ export default function AdminMap() {
 
           {/* Rename Building Modal */}
           {renamingBuilding && (
-            <div className="admin-map-modal-backdrop" onClick={() => setRenamingBuilding(null)}>
-              <div className="admin-map-modal-dialog" onClick={(e) => e.stopPropagation()}>
+            <div className="admin-map-modal-backdrop">
+              <div className="admin-map-modal-dialog">
                 <div className="admin-map-modal-title">Rename Building</div>
                 <div className="admin-map-modal-body">
                   <input
@@ -5532,8 +5532,8 @@ export default function AdminMap() {
 
           {/* Delete Building Confirmation Modal */}
           {deletingBuilding && (
-            <div className="admin-map-modal-backdrop" onClick={() => setDeletingBuilding(null)}>
-              <div className="admin-map-modal-dialog" onClick={(e) => e.stopPropagation()}>
+            <div className="admin-map-modal-backdrop">
+              <div className="admin-map-modal-dialog">
                 <div className="admin-map-modal-title">Delete Building</div>
                 <div className="admin-map-modal-body">
                   Are you sure you want to delete <strong>"{deletingBuilding.properties?.name || "this building"}"</strong>?
@@ -5563,8 +5563,8 @@ export default function AdminMap() {
 
           {/* Manage / Link Rooms Modal */}
           {managingRoomsBuilding && (
-            <div className="admin-map-modal-backdrop" onClick={() => setManagingRoomsBuilding(null)}>
-              <div className="admin-map-modal-dialog is-wide" onClick={(e) => e.stopPropagation()}>
+            <div className="admin-map-modal-backdrop">
+              <div className="admin-map-modal-dialog is-wide">
                 <div className="admin-map-modal-title">
                   Link / Unlink Rooms · {managingRoomsBuilding.properties?.name || "Building"}
                 </div>

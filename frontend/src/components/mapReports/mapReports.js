@@ -468,10 +468,6 @@ function renderPhotoCarousel(photos, container) {
       closeViewer();
     });
 
-    overlay.addEventListener("click", (e) => {
-      if (e.target === overlay || e.target === imgWrap) closeViewer();
-    });
-
     document.addEventListener("keydown", handleViewerKeyDown);
     overlay.append(closeBtn, imgWrap);
     document.body.appendChild(overlay);

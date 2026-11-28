@@ -180,9 +180,6 @@ function CreateResidentAccountDialog({ onClose, onSuccess }) {
   return (
     <div
       className="resident-modal-backdrop"
-      onClick={(e) => {
-        if (e.target === e.currentTarget && !submitting) onClose();
-      }}
       role="dialog"
       aria-modal="true"
       aria-labelledby="create-resident-account-title"

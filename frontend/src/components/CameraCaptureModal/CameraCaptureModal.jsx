@@ -59,9 +59,6 @@ export function PhotoSourceModal({
       role="dialog"
       aria-modal="true"
       aria-label={title}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose?.();
-      }}
     >
       <div className="ccm-chooser-modal">
         <div className="ccm-header">
@@ -201,7 +198,6 @@ export function PhotoLightboxModal({
       role="dialog"
       aria-modal="true"
       aria-label={`Photo preview ${activeIndex + 1} of ${photos.length}`}
-      onClick={onClose}
     >
       <div className="ccm-lightbox-topbar" onClick={(e) => e.stopPropagation()}>
         <div className="ccm-lightbox-meta">
@@ -325,21 +321,28 @@ export default function CameraCaptureModal({
       }
 
       try {
+        const isPortraitViewport =
+          typeof window !== "undefined" && window.innerHeight > window.innerWidth;
         let stream;
         try {
           stream = await navigator.mediaDevices.getUserMedia({
             video: {
               facingMode: { ideal: mode },
-              width: { ideal: 1920 },
-              height: { ideal: 1080 },
+              width: { ideal: isPortraitViewport ? 1080 : 1920 },
+              height: { ideal: isPortraitViewport ? 1920 : 1080 },
             },
             audio: false,
           });
         } catch {
           stream = await navigator.mediaDevices.getUserMedia({
-            video: true,
+            video: { facingMode: { ideal: mode } },
             audio: false,
-          });
+          }).catch(() =>
+            navigator.mediaDevices.getUserMedia({
+              video: true,
+              audio: false,
+            })
+          );
         }
 
         streamRef.current = stream;
@@ -464,15 +467,12 @@ export default function CameraCaptureModal({
 
   const content = (
     <div
-      className="ccm-overlay"
+      className="ccm-overlay ccm-overlay--camera"
       role="dialog"
       aria-modal="true"
       aria-label={title}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) handleClose();
-      }}
     >
-      <div className="ccm-modal">
+      <div className="ccm-modal ccm-modal--fullscreen">
         <div className="ccm-header">
           <div className="ccm-title-row">
             <span className="ccm-title-icon" aria-hidden="true">

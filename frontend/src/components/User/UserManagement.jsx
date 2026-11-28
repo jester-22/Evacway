@@ -1124,12 +1124,10 @@ function UserManagement() {
       {deactivatingUser && (
         <div
           className="um-overlay um-confirm-overlay"
-          onClick={() => setDeactivatingUser(null)}
           role="presentation"
         >
           <div
             className="um-modal um-confirm-modal"
-            onClick={(e) => e.stopPropagation()}
             role="dialog"
             aria-modal="true"
             aria-labelledby="um-deactivate-title"
@@ -1180,10 +1178,9 @@ function UserManagement() {
 
       {/* 5. ADD ACCOUNT MODAL */}
       {showForm && (
-        <div className="um-overlay" onClick={closeModal} role="presentation">
+        <div className="um-overlay" role="presentation">
           <div
             className="um-modal"
-            onClick={(e) => e.stopPropagation()}
             role="dialog"
             aria-modal="true"
             aria-labelledby="um-add-title"
@@ -1325,14 +1322,12 @@ function UserManagement() {
       {selectedUser && (
         <div
           className="um-overlay um-overlay--details"
-          onClick={closeUserModal}
           role="presentation"
         >
           <div
             ref={detailsModalRef}
             tabIndex={-1}
             className="um-modal um-modal--details"
-            onClick={(e) => e.stopPropagation()}
             role="dialog"
             aria-modal="true"
             aria-labelledby="um-details-title"

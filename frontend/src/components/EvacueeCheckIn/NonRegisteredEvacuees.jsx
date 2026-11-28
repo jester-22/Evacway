@@ -279,7 +279,7 @@ export function NonRegisteredModal({ mode, centers, operation, centerId, onClose
     }
     finally { lock.current = false; setSaving(false); }
   };
-  return <div className="nre-overlay" onMouseDown={(event) => { if (event.target === event.currentTarget && !saving) onClose(); }}>
+  return <div className="nre-overlay">
     <section className={`nre-modal ${isIndividualArrival ? 'nre-individual-modal' : ''}`} ref={modal} role="dialog" aria-modal="true" aria-labelledby="nre-modal-title">
       <header><div><h2 id="nre-modal-title">{mode.kind === 'edit' ? 'Edit arrival details' : 'Add non-registered arrival'}</h2>
         <p>{workflowActive ? `Individual arrival · Step ${step} of ${stepCount}` : (mode.person?.name || mode.group?.head_name)}</p></div>
@@ -439,7 +439,7 @@ function GroupDetailsModal({ person, group, details, busy, canEdit, isAdmin, onC
   const activePerson = revealedMembers.find((m) => String(m.id) === String(person?.id)) || person || revealedMembers[0];
   const isPresent = !activePerson?.departed_at;
   const sexLabel = activePerson?.sex ? activePerson.sex.charAt(0).toUpperCase() + activePerson.sex.slice(1) : '—';
-  return <div className="nre-overlay" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+  return <div className="nre-overlay">
     <section className="nre-modal nre-group-modal" role="dialog" aria-modal="true" aria-labelledby="nre-group-modal-title">
       <header><div><h2 id="nre-group-modal-title">{activePerson?.name || group.head_name}</h2><p>{group.center_name} · Non-registered individual · {isPresent ? 'On-site' : 'Departed'}</p></div>
         <button type="button" onClick={onClose} aria-label="Close arrival details"><FontAwesomeIcon icon={faXmark} /></button></header>

@@ -1137,9 +1137,6 @@ export default function RescueRequestManager({ initialRequestId, onOpenMap }) {
       {selected && (
         <div
           className="rq-modal-backdrop"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) closeRequest();
-          }}
           role="presentation"
         >
           <section
@@ -1670,11 +1667,6 @@ export default function RescueRequestManager({ initialRequestId, onOpenMap }) {
       {selected && pendingStatusChange && pendingStatusChange.requestId === selected.id && (
         <div
           className="rq-confirm-backdrop"
-          onClick={(e) => {
-            if (e.target === e.currentTarget && updatingId !== selected.id) {
-              setPendingStatusChange(null);
-            }
-          }}
           role="presentation"
         >
           <section
@@ -1782,7 +1774,6 @@ export default function RescueRequestManager({ initialRequestId, onOpenMap }) {
         <div
           ref={lightboxRef}
           className="rescue-lightbox-overlay"
-          onClick={() => setLightboxImage(null)}
           role="dialog"
           aria-modal="true"
           aria-label="Full size photo preview"

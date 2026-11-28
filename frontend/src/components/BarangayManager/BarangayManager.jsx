@@ -3033,8 +3033,8 @@ function BarangayManager() {
 
       {/* Add / Edit Evacuation Center Modal */}
       {centerModal && (
-        <div className="modal-overlay" onClick={() => !savingCenter && setCenterModal(null)}>
-          <div className="bm-dialog" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-overlay">
+          <div className="bm-dialog">
             <div className="bm-dialog-header">
               <div>
                 <span className="bm-kicker">{selectedBarangay?.name}</span>
@@ -3187,8 +3187,8 @@ function BarangayManager() {
 
       {/* Add / Edit Room Modal */}
       {roomModal && (
-        <div className="modal-overlay" onClick={() => !savingRoom && setRoomModal(null)}>
-          <div className="bm-dialog" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-overlay">
+          <div className="bm-dialog">
             <div className="bm-dialog-header">
               <div>
                 <span className="bm-kicker">{roomModal.centerName}</span>
@@ -3346,11 +3346,8 @@ function BarangayManager() {
         );
 
         return (
-          <div
-            className="modal-overlay"
-            onClick={() => !assigningHousehold && setRoomAssignModal(null)}
-          >
-            <div className="bm-dialog" onClick={(e) => e.stopPropagation()}>
+          <div className="modal-overlay">
+            <div className="bm-dialog">
               <div className="bm-dialog-header">
                 <div>
                   <span className="bm-kicker">Evacuation Assignment</span>
@@ -3548,11 +3545,8 @@ function BarangayManager() {
 
       {/* Confirm Unassign Household Modal */}
       {unassignTarget && (
-        <div
-          className="modal-overlay"
-          onClick={() => !unassigning && setUnassignTarget(null)}
-        >
-          <div className="bm-dialog bm-dialog-sm" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-overlay">
+          <div className="bm-dialog bm-dialog-sm">
             <div className="bm-dialog-header">
               <h4>Unassign Family</h4>
               <button

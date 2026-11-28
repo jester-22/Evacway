@@ -86,11 +86,8 @@ function ConfirmDialog({
       aria-modal="true"
       aria-labelledby="confirm-dialog-title"
       aria-describedby="confirm-dialog-desc"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onCancel?.()
-      }}
     >
-      <section className="ds-modal ds-modal--confirm" onClick={(e) => e.stopPropagation()}>
+      <section className="ds-modal ds-modal--confirm">
         <header className="ds-modal__header">
           <h2 id="confirm-dialog-title" className="ds-modal__title">
             {title}
@@ -1401,12 +1398,7 @@ function HouseholdMembersModal({ family, onClose, onReassign, onUnassign }) {
   }, [onClose])
 
   return (
-    <div
-      className="ec-household-modal-backdrop"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose()
-      }}
-    >
+    <div className="ec-household-modal-backdrop">
       <section
         className="ec-household-members-modal"
         role="dialog"

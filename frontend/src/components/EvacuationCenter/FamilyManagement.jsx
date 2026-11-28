@@ -3633,9 +3633,6 @@ export default function FamilyManagement({
           role="dialog"
           aria-modal="true"
           aria-labelledby="fm-add-household-modal-title"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) requestCloseAddWizard();
-          }}
         >
           <div className="fm-modal-dialog fm-wizard-modal">
             <div className="fm-modal-header fm-wizard-modal-header">
@@ -6365,9 +6362,6 @@ export default function FamilyManagement({
           }`.trim()}
           role="dialog"
           aria-modal="true"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) closeModal();
-          }}
         >
           <div
             className={`fm-modal-dialog ${modal === "member-form" ? "fm-modal-wide" : ""} ${
@@ -7414,9 +7408,6 @@ export default function FamilyManagement({
           className="fm-modal-backdrop fm-confirm-backdrop"
           role="dialog"
           aria-modal="true"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) setConfirmDialog(null);
-          }}
         >
           <div className="fm-modal-dialog fm-modal-confirm">
             <div className="fm-modal-header">
@@ -7462,9 +7453,6 @@ export default function FamilyManagement({
           role="dialog"
           aria-modal="true"
           aria-label="Filter families"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) setIsMobileFiltersOpen(false);
-          }}
         >
           <div className="fm-mobile-filter-sheet">
             <div className="fm-mobile-filter-sheet-header">

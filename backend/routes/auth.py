@@ -30,7 +30,11 @@ from services.password_setup import (
     is_token_password_current,
     read_password_setup_token,
 )
-from utils import role_required
+from utils import (
+    archived_roster_year_message,
+    is_resident_in_active_roster_year,
+    role_required,
+)
 
 auth_bp = Blueprint('auth', __name__)
 
@@ -252,7 +256,10 @@ def _totp_uri(user, secret):
 def _staff_totp_required(user):
     return (
         user.role == 'admin'
-        or bool(current_app.config.get('LGU_TOTP_REQUIRED', False))
+        or (
+            user.role == 'lgu_personnel'
+            and bool(current_app.config.get('LGU_TOTP_REQUIRED', True))
+        )
         or bool(user.totp_enabled)
     )
 
@@ -473,6 +480,16 @@ def _login(expected_type):
     if expected_type == 'resident' and expected_account is not None and password_matches and not expected_account.is_active:
         return jsonify({'error': 'Your account is inactive.', 'status': 'inactive'}), 403
 
+    if expected_type == 'resident' and expected_account is not None and password_matches and expected_account.is_active:
+        in_active_year, active_year = is_resident_in_active_roster_year(expected_account.resident)
+        if not in_active_year:
+            return jsonify({
+                'error': archived_roster_year_message(active_year),
+                'status': 'archived_roster_year',
+                'code': 'resident_roster_year_archived',
+                'active_year': active_year.year if active_year else None,
+            }), 403
+
     if expected_type == 'resident' and registration_request and password_matches:
         if registration_request.status == 'pending':
             return jsonify({'error': 'Awaiting verification.', 'status': 'awaiting_verification'}), 403
@@ -590,7 +607,7 @@ def _mfa_success(user, event):
     db.session.commit()
     return jsonify({
         'access_token': _staff_access_token(user, mfa_verified=True),
-        'user': user.to_dict(),
+        'user': _staff_profile_payload(user),
     }), 200
 
 
@@ -632,7 +649,7 @@ def confirm_staff_totp_enrollment():
     db.session.commit()
     return jsonify({
         'access_token': _staff_access_token(user, mfa_verified=True),
-        'user': user.to_dict(),
+        'user': _staff_profile_payload(user),
         'backup_codes': codes,
     }), 200
 
@@ -776,7 +793,7 @@ def _staff_profile_payload(user):
         user.role == 'admin'
         or (
             user.role == 'lgu_personnel'
-            and current_app.config.get('LGU_TOTP_REQUIRED', False)
+            and current_app.config.get('LGU_TOTP_REQUIRED', True)
         )
     )
     payload = user.to_dict()
@@ -797,7 +814,11 @@ def send_my_mfa_enable_otp():
     if not user or not user.is_active:
         return jsonify({'error': 'Account not found.'}), 404
 
-    if user.role == 'admin' or bool(user.totp_enabled):
+    if (
+        user.role == 'admin'
+        or (user.role == 'lgu_personnel' and current_app.config.get('LGU_TOTP_REQUIRED', True))
+        or bool(user.totp_enabled)
+    ):
         return jsonify({'error': 'Two-factor authentication is already enabled on this account.'}), 400
 
     delivery_email = _staff_verification_email(user)
@@ -930,7 +951,7 @@ def disable_my_mfa():
             'error': 'Two-factor authentication is required for administrator accounts and cannot be disabled.'
         }), 403
 
-    if user.role == 'lgu_personnel' and current_app.config.get('LGU_TOTP_REQUIRED', False):
+    if user.role == 'lgu_personnel' and current_app.config.get('LGU_TOTP_REQUIRED', True):
         return jsonify({
             'error': 'Two-factor authentication is required by system policy and cannot be disabled.'
         }), 403
@@ -1071,7 +1092,7 @@ def request_password_reset():
                 func.lower(ResidentAccount.email) == email,
                 ResidentAccount.is_active == True
             ).first()
-            if resident_account:
+            if resident_account and is_resident_in_active_roster_year(resident_account.resident)[0]:
                 try:
                     token = create_password_setup_token(resident_account)
                     send_password_setup_email(resident_account, token, purpose="reset")

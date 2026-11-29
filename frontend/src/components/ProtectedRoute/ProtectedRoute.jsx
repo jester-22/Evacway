@@ -15,7 +15,7 @@ function ProtectedRoute({ children, allowedRoles }) {
     const redirectPath = user.role === "resident"
       ? "/map"
       : user.role === "lgu_personnel"
-        ? "/lgu"
+        ? "/lgu?tab=centers"
         : user.role === "admin"
           ? "/dashboard"
           : "/";

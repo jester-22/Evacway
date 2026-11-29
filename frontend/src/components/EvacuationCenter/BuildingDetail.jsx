@@ -417,10 +417,12 @@ export default function BuildingDetail({
           {!building.is_mapped && onPlaceBuilding && (
             <Button
               variant="secondary"
+              className="ec-bldg-place-btn"
               onClick={() => onPlaceBuilding(building, 'place_building')}
             >
               <FontAwesomeIcon icon={faDrawPolygon} aria-hidden="true" />
-              <span>Place building on map</span>
+              <span className="ec-bldg-btn-label-full">Place building on map</span>
+              <span className="ec-bldg-btn-label-short">Place on map</span>
             </Button>
           )}
           <div className="ec-bldg-menu-wrap" ref={menuWrapRef}>

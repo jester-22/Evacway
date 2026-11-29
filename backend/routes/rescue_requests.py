@@ -21,7 +21,11 @@ from services.rescue_status import (
     open_rescue_requests_query,
     rescue_status_since,
 )
-from utils import role_required
+from utils import (
+    archived_roster_year_message,
+    is_resident_in_active_roster_year,
+    role_required,
+)
 
 
 rescue_bp = Blueprint('rescue', __name__)
@@ -156,6 +160,13 @@ def submit_rescue_request():
         acct = db.session.get(ResidentAccount, ident_int)
         if not acct or not acct.is_active:
             return jsonify({'error': "You don't have permission to do this"}), 403
+        in_active_year, active_year = is_resident_in_active_roster_year(acct.resident)
+        if not in_active_year:
+            return jsonify({
+                'error': archived_roster_year_message(active_year),
+                'code': 'resident_roster_year_archived',
+                'status': 'archived_roster_year',
+            }), 403
         if acct.resident:
             saved_name = acct.resident.get_full_name()
             if getattr(acct.resident, 'contact_number', None):
@@ -174,7 +185,7 @@ def submit_rescue_request():
             or bool(usr.totp_enabled)
             or (
                 usr.role == 'lgu_personnel'
-                and current_app.config.get('LGU_TOTP_REQUIRED', False)
+                and current_app.config.get('LGU_TOTP_REQUIRED', True)
             )
         ):
             if (
@@ -345,6 +356,13 @@ def get_rescue_form_context():
     resident = db.session.get(Resident, acct.resident_id)
     if not resident:
         return jsonify({'error': 'Resident account is unavailable.'}), 404
+    in_active_year, active_year = is_resident_in_active_roster_year(resident)
+    if not in_active_year:
+        return jsonify({
+            'error': archived_roster_year_message(active_year),
+            'code': 'resident_roster_year_archived',
+            'status': 'archived_roster_year',
+        }), 403
     family = resident.family
     return jsonify({
         'family_member_count': max(int(family.member_count or 1), 1) if family else 1,

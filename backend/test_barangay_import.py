@@ -16,6 +16,7 @@ from models import (
     EvacuationCenterRoom,
     Family,
     Resident,
+    ResidentAccount,
     RosterYear,
     SystemLog,
     User,
@@ -72,6 +73,7 @@ class BarangayImportApiTests(unittest.TestCase):
             EvacuationCenterRoom.__table__,
             EvacuationAssignment.__table__,
             Resident.__table__,
+            ResidentAccount.__table__,
             SystemLog.__table__,
         ])
         with db.engine.begin() as connection:
@@ -95,6 +97,7 @@ class BarangayImportApiTests(unittest.TestCase):
         db.session.remove()
         STAGED_IMPORTS.clear()
         SystemLog.query.delete(synchronize_session=False)
+        ResidentAccount.query.delete(synchronize_session=False)
         EvacuationAssignment.query.delete(synchronize_session=False)
         Resident.query.delete(synchronize_session=False)
         Family.query.delete(synchronize_session=False)
@@ -273,6 +276,224 @@ class BarangayImportApiTests(unittest.TestCase):
         self.assertEqual(len(res_rows), 2)
         self.assertEqual(res_rows[1][0], 'SJ-1')
         self.assertEqual(res_rows[1][2], 'San Jose')
+
+    def test_commit_persists_family_metadata_and_backfills_from_later_rows(self):
+        xlsx = _build_workbook_bytes(
+            [
+                'Family Code', 'Head of Family', 'Barangay', 'Address', 'Contact Number',
+                'Remarks', 'Vulnerable Members', 'Member First Name', 'Member Last Name',
+            ],
+            [
+                # Row 1 omits Address/Contact/Remarks/Vulnerable; Row 2 provides them
+                ['FAM-META-1', 'Juan Dela Cruz', 'Poblacion', '', '', '', '', 'Juan', 'Dela Cruz'],
+                ['FAM-META-1', 'Juan Dela Cruz', 'Poblacion', 'Purok 4', '09171234567', 'Near river', '1 Senior', 'Maria', 'Dela Cruz'],
+            ],
+        )
+
+        stage_res = self.client.post(
+            '/api/families/import/stage',
+            headers=self.headers,
+            data={'barangay_id': str(self.brgy_poblacion.id), 'file': (io.BytesIO(xlsx), 'meta.xlsx')},
+            content_type='multipart/form-data',
+        )
+        self.assertEqual(stage_res.status_code, 200)
+        staged = stage_res.get_json()
+        self.assertTrue(staged['can_import'])
+
+        commit_res = self.client.post(
+            '/api/families/import/commit',
+            headers=self.headers,
+            json={'staging_token': staged['staging_token']},
+        )
+        self.assertEqual(commit_res.status_code, 201, commit_res.get_json())
+
+        fam = Family.query.filter_by(family_code='FAM-META-1').first()
+        self.assertIsNotNone(fam)
+        self.assertEqual(fam.address, 'Purok 4')
+        self.assertEqual(fam.contact_number, '09171234567')
+        self.assertEqual(fam.remarks, 'Near river')
+        self.assertEqual(fam.vulnerable_members, '1 Senior')
+        self.assertIsNotNone(fam.uploaded_by)
+
+        # Re-importing the exact same file should now classify as unchanged/skipped
+        restage_res = self.client.post(
+            '/api/families/import/stage',
+            headers=self.headers,
+            data={'barangay_id': str(self.brgy_poblacion.id), 'file': (io.BytesIO(xlsx), 'meta.xlsx')},
+            content_type='multipart/form-data',
+        )
+        self.assertEqual(restage_res.status_code, 200)
+        restaged = restage_res.get_json()
+        self.assertFalse(restaged['can_import'])
+        self.assertEqual(restaged['skipped_households'], 1)
+        self.assertEqual(restaged['updated_households'], 0)
+
+    def test_reimport_fills_blank_family_fields_without_property_setter_crash(self):
+        ry = RosterYear(year=2026, is_active=True)
+        db.session.add(ry)
+        db.session.flush()
+        fam = Family(
+            roster_year_id=ry.id,
+            barangay_id=self.brgy_poblacion.id,
+            family_code='FAM-FILL-1',
+            head_name='Ana Reyes',
+            member_count=1,
+            address=None,
+            remarks=None,
+            vulnerable_members=None,
+        )
+        db.session.add(fam)
+        db.session.flush()
+        db.session.add(Resident(family_id=fam.id, first_name='Ana', last_name='Reyes', is_head_of_family=True))
+        db.session.commit()
+
+        xlsx = _build_workbook_bytes(
+            [
+                'Family Code', 'Head of Family', 'Barangay', 'Address',
+                'Remarks', 'Vulnerable Members', 'Member First Name', 'Member Last Name',
+            ],
+            [
+                ['FAM-FILL-1', 'Ana Reyes', 'Poblacion', 'Purok 2', 'Needs wheelchair ramp', '1 PWD', 'Ana', 'Reyes'],
+            ],
+        )
+
+        stage_res = self.client.post(
+            '/api/families/import/stage',
+            headers=self.headers,
+            data={'barangay_id': str(self.brgy_poblacion.id), 'file': (io.BytesIO(xlsx), 'fill.xlsx')},
+            content_type='multipart/form-data',
+        )
+        self.assertEqual(stage_res.status_code, 200)
+        staged = stage_res.get_json()
+        self.assertTrue(staged['can_import'])
+        self.assertEqual(staged['updated_households'], 1)
+
+        commit_res = self.client.post(
+            '/api/families/import/commit',
+            headers=self.headers,
+            json={'staging_token': staged['staging_token']},
+        )
+        self.assertEqual(commit_res.status_code, 201, commit_res.get_json())
+
+        refreshed = db.session.get(Family, fam.id)
+        self.assertEqual(refreshed.address, 'Purok 2')
+        self.assertEqual(refreshed.remarks, 'Needs wheelchair ramp')
+        self.assertEqual(refreshed.vulnerable_members, '1 PWD')
+
+    def test_missing_head_row_auto_creates_head_resident_without_overwriting_head_name(self):
+        xlsx = _build_workbook_bytes(
+            ['Family Code', 'Head of Family', 'Barangay', 'Member First Name', 'Member Last Name', 'Relationship'],
+            [
+                ['FAM-HEAD-1', 'Roberto Santos', 'Poblacion', 'Clara', 'Santos', 'Spouse'],
+                ['FAM-HEAD-1', 'Roberto Santos', 'Poblacion', 'Leo', 'Santos', 'Child'],
+            ],
+        )
+
+        stage_res = self.client.post(
+            '/api/families/import/stage',
+            headers=self.headers,
+            data={'barangay_id': str(self.brgy_poblacion.id), 'file': (io.BytesIO(xlsx), 'no-head.xlsx')},
+            content_type='multipart/form-data',
+        )
+        self.assertEqual(stage_res.status_code, 200)
+        staged = stage_res.get_json()
+        self.assertTrue(staged['can_import'])
+        self.assertTrue(any('added automatically' in w for w in staged['warnings']))
+
+        commit_res = self.client.post(
+            '/api/families/import/commit',
+            headers=self.headers,
+            json={'staging_token': staged['staging_token']},
+        )
+        self.assertEqual(commit_res.status_code, 201, commit_res.get_json())
+        self.assertEqual(commit_res.get_json()['residents_created'], 3)
+
+        fam = Family.query.filter_by(family_code='FAM-HEAD-1').first()
+        self.assertEqual(fam.head_name, 'Roberto Santos')
+        self.assertEqual(fam.member_count, 3)
+        heads = Resident.query.filter_by(family_id=fam.id, is_head_of_family=True).all()
+        self.assertEqual(len(heads), 1)
+        self.assertEqual(heads[0].get_full_name(), 'Roberto Santos')
+
+    def test_stage_rejects_overlong_fields_before_commit(self):
+        xlsx = _build_workbook_bytes(
+            ['Family Code', 'Head of Family', 'Barangay', 'Contact Number', 'Gender', 'Member First Name', 'Member Last Name'],
+            [
+                ['FAM-LEN-1', 'Juan Dela Cruz', 'Poblacion', '09171234567 / 09187654321', 'X' * 25, 'Juan', 'Dela Cruz'],
+            ],
+        )
+
+        stage_res = self.client.post(
+            '/api/families/import/stage',
+            headers=self.headers,
+            data={'barangay_id': str(self.brgy_poblacion.id), 'file': (io.BytesIO(xlsx), 'overlong.xlsx')},
+            content_type='multipart/form-data',
+        )
+        self.assertEqual(stage_res.status_code, 200)
+        staged = stage_res.get_json()
+        self.assertFalse(staged['can_import'])
+        self.assertEqual(len(staged['errors']), 1)
+        self.assertIn('Contact Number', staged['errors'][0]['message'])
+        self.assertIn('Gender', staged['errors'][0]['message'])
+
+    def test_stage_returns_previous_year_breakdown_and_commit_survives_worker_switch(self):
+        ry_2025 = RosterYear(year=2025, is_active=False)
+        ry_2026 = RosterYear(year=2026, is_active=True)
+        db.session.add_all([ry_2025, ry_2026])
+        db.session.flush()
+        prev_fam = Family(
+            roster_year_id=ry_2025.id,
+            barangay_id=self.brgy_poblacion.id,
+            family_code='FAM-RET-1',
+            head_name='Juan Dela Cruz',
+            member_count=1,
+            contact_number='09171112222',
+            address='Purok 1',
+        )
+        db.session.add(prev_fam)
+        db.session.flush()
+        db.session.add(Resident(family_id=prev_fam.id, first_name='Juan', last_name='Dela Cruz', is_head_of_family=True))
+        db.session.commit()
+
+        xlsx = _build_workbook_bytes(
+            ['Family Code', 'Head of Family', 'Barangay', 'Contact Number', 'Address', 'Member First Name', 'Member Last Name'],
+            [
+                ['FAM-RET-1', 'Juan Dela Cruz', 'Poblacion', '09171112222', 'Purok 1', 'Juan', 'Dela Cruz'],
+                ['FAM-NEW-1', 'Liza Cruz', 'Poblacion', '09183334444', 'Purok 2', 'Liza', 'Cruz'],
+            ],
+        )
+
+        stage_res = self.client.post(
+            '/api/families/import/stage',
+            headers=self.headers,
+            data={'barangay_id': str(self.brgy_poblacion.id), 'file': (io.BytesIO(xlsx), 'prev-year.xlsx')},
+            content_type='multipart/form-data',
+        )
+        self.assertEqual(stage_res.status_code, 200)
+        staged = stage_res.get_json()
+        self.assertEqual(staged['previous_year'], 2025)
+        self.assertEqual(staged['returning_unchanged_households'], 1)
+        self.assertEqual(staged['returning_changed_households'], 0)
+        self.assertEqual(staged['brand_new_households'], 1)
+
+        # Simulate Gunicorn routing /commit to a different worker process (empty in-memory dict)
+        STAGED_IMPORTS.clear()
+
+        commit_res = self.client.post(
+            '/api/families/import/commit',
+            headers=self.headers,
+            json={'staging_token': staged['staging_token']},
+        )
+        self.assertEqual(commit_res.status_code, 201, commit_res.get_json())
+        self.assertEqual(commit_res.get_json()['families_created'], 2)
+
+        # Reusing the committed token must now fail cleanly
+        replay_res = self.client.post(
+            '/api/families/import/commit',
+            headers=self.headers,
+            json={'staging_token': staged['staging_token']},
+        )
+        self.assertEqual(replay_res.status_code, 400)
 
 
 if __name__ == '__main__':

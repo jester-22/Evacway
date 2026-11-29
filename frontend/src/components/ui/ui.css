@@ -1287,6 +1287,62 @@
 }
 
 @media (max-width: 768px) {
+  .ui-breadcrumb {
+    display: flex;
+    align-items: center;
+    overflow: hidden;
+  }
+
+  .ui-breadcrumb__list {
+    display: flex;
+    width: 100%;
+    min-width: 0;
+    flex-wrap: nowrap;
+    gap: 5px;
+    overflow: hidden;
+  }
+
+  .ui-breadcrumb__item {
+    gap: 5px;
+    min-width: 0;
+    flex: 0 1 auto;
+  }
+
+  .ui-breadcrumb__item:last-child {
+    flex: 0 0 auto;
+    max-width: 48%;
+  }
+
+  .ui-breadcrumb__link,
+  .ui-breadcrumb__current {
+    font-size: 12px;
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+
+  .ui-breadcrumb__current {
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .ui-breadcrumb__link span,
+  .ui-breadcrumb__current span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .ui-breadcrumb__icon {
+    font-size: 11px;
+  }
+
+  .ui-breadcrumb__sep {
+    font-size: 9px;
+  }
+
   .ui-stat-card {
     padding: 14px;
     gap: 8px;

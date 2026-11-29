@@ -76,6 +76,10 @@
   flex-shrink: 0;
 }
 
+.ec-bldg-btn-label-short {
+  display: none;
+}
+
 /* Kebab menu */
 .ec-bldg-menu-wrap {
   position: relative;
@@ -537,7 +541,36 @@
 
   .ec-bldg-actions {
     width: 100%;
-    justify-content: flex-end;
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+    gap: 6px;
+  }
+
+  .ec-bldg-actions > button {
+    flex: 1 1 0;
+    min-width: 0;
+    height: 36px;
+    padding: 0 10px;
+    font-size: 12.5px;
+    gap: 6px;
+  }
+
+  .ec-bldg-menu-wrap {
+    order: 3;
+    flex: 0 0 auto;
+  }
+
+  .ec-bldg-menu-btn {
+    width: 36px;
+    height: 36px;
+  }
+
+  .ec-bldg-btn-label-full {
+    display: none;
+  }
+
+  .ec-bldg-btn-label-short {
+    display: inline;
   }
 
   .ec-bldg-search-wrap {
@@ -575,12 +608,18 @@
   }
 
   .ec-bldg-actions {
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     justify-content: stretch;
+    gap: 6px;
   }
 
   .ec-bldg-actions > button {
-    flex: 1 1 auto;
+    flex: 1 1 0;
+    min-width: 0;
+    height: 36px;
+    padding: 0 8px;
+    font-size: 12px;
+    gap: 5px;
   }
 }
 

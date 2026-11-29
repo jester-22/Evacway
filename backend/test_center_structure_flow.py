@@ -241,7 +241,7 @@ class CenterStructureFlowTests(unittest.TestCase):
         self.lgu_id = lgu.id
         lgu_token = create_access_token(
             identity=str(lgu.id),
-            additional_claims={'role': 'lgu_personnel'},
+            additional_claims={'role': 'lgu_personnel', 'account_type': 'user', 'mfa_verified': True, 'mfa_version': 0},
         )
         self.lgu_headers = {'Authorization': f'Bearer {lgu_token}'}
         db.session.commit()

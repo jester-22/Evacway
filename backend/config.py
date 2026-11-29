@@ -61,7 +61,7 @@ class Config:
     LOGIN_LOCK_MINUTES = int(os.environ.get("LOGIN_LOCK_MINUTES", "15"))
     LOGIN_RATE_LIMIT_MAX_REQUESTS = int(os.environ.get("LOGIN_RATE_LIMIT_MAX_REQUESTS", "20"))
     LOGIN_RATE_LIMIT_WINDOW_SECONDS = int(os.environ.get("LOGIN_RATE_LIMIT_WINDOW_SECONDS", "900"))
-    LGU_TOTP_REQUIRED = os.environ.get("LGU_TOTP_REQUIRED", "false").strip().lower() in {"1", "true", "yes", "on"}
+    LGU_TOTP_REQUIRED = os.environ.get("LGU_TOTP_REQUIRED", "true").strip().lower() in {"1", "true", "yes", "on"}
     DATA_PRIVACY_NOTICE_VERSION = os.environ.get("DATA_PRIVACY_NOTICE_VERSION", "1").strip() or "1"
     SUPABASE_URL = os.environ.get("SUPABASE_URL", "").strip().rstrip("/")
     SUPABASE_SERVICE_ROLE_KEY = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()

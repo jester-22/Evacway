@@ -32,6 +32,7 @@ import {
   faPersonWalkingWithCane,
   faHouseUser,
   faNotesMedical,
+  faCheck,
 } from "@fortawesome/free-solid-svg-icons";
 import { useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "../../context/AuthContext";
@@ -58,12 +59,41 @@ function DataManagement() {
   // Role Protection: Ensure only admin can access this page
   useEffect(() => {
     if (user && user.role !== "admin") {
-      navigate("/lgu", { replace: true, state: { flashMessage: "Admins only" } });
+      navigate("/lgu?tab=centers", { replace: true, state: { flashMessage: "Admins only" } });
     }
   }, [user, navigate]);
 
-  // Sub-tabs: "import" | "barangays" | "years"
+  // Sub-tabs: "import" | "barangays" | "shelter_metadata" | "years"
   const [activeSubtab, setActiveSubtab] = useState("import");
+  const [mobileSubtabMenuOpen, setMobileSubtabMenuOpen] = useState(false);
+  const mobileSubtabRef = useRef(null);
+
+  useEffect(() => {
+    if (!mobileSubtabMenuOpen) return undefined;
+    function handleOutside(e) {
+      if (mobileSubtabRef.current && !mobileSubtabRef.current.contains(e.target)) {
+        setMobileSubtabMenuOpen(false);
+      }
+    }
+    function handleKey(e) {
+      if (e.key === "Escape") setMobileSubtabMenuOpen(false);
+    }
+    document.addEventListener("mousedown", handleOutside);
+    document.addEventListener("keydown", handleKey);
+    return () => {
+      document.removeEventListener("mousedown", handleOutside);
+      document.removeEventListener("keydown", handleKey);
+    };
+  }, [mobileSubtabMenuOpen]);
+
+  const DATA_MANAGEMENT_TABS = [
+    { key: "import", label: "Import Residents", icon: faFileExcel },
+    { key: "barangays", label: "Barangays", icon: faBuilding },
+    { key: "shelter_metadata", label: "Center Types & Amenities", icon: faSliders },
+    { key: "years", label: "Years", icon: faCalendarDays },
+  ];
+  const activeSubtabMeta =
+    DATA_MANAGEMENT_TABS.find((t) => t.key === activeSubtab) || DATA_MANAGEMENT_TABS[0];
 
   // Notifications
   const [successMsg, setSuccessMsg] = useState("");
@@ -129,6 +159,10 @@ function DataManagement() {
   const [carryingOver, setCarryingOver] = useState(false);
   const [carryOverError, setCarryOverError] = useState("");
   const [carryOverSuccess, setCarryOverSuccess] = useState("");
+  const [archivedAccountsData, setArchivedAccountsData] = useState(null);
+  const [archivedAccountBusyId, setArchivedAccountBusyId] = useState(null);
+  const [archivedAccountsMsg, setArchivedAccountsMsg] = useState("");
+  const [archivedAccountsError, setArchivedAccountsError] = useState("");
 
   useEffect(() => {
     fetchYears();
@@ -162,6 +196,49 @@ function DataManagement() {
     return age >= 0 ? age : null;
   }
 
+  async function fetchArchivedAccounts() {
+    setArchivedAccountsError("");
+    try {
+      const data = await api.getArchivedYearResidentAccounts();
+      setArchivedAccountsData(data || null);
+    } catch (err) {
+      console.error("Failed to load archived-year resident accounts:", err);
+      setArchivedAccountsData(null);
+    }
+  }
+
+  async function handleDeactivateArchivedAccounts({ accountId = null, deactivateAll = false } = {}) {
+    setArchivedAccountBusyId(deactivateAll ? "all" : accountId);
+    setArchivedAccountsError("");
+    setArchivedAccountsMsg("");
+    try {
+      const res = await api.deactivateArchivedYearResidentAccounts(
+        deactivateAll ? { deactivate_all: true } : { account_ids: [accountId] }
+      );
+      setArchivedAccountsMsg(res.message || "Previous-year resident account(s) deactivated.");
+      await fetchArchivedAccounts();
+    } catch (err) {
+      setArchivedAccountsError(err.message || "Failed to deactivate archived-year account(s).");
+    } finally {
+      setArchivedAccountBusyId(null);
+    }
+  }
+
+  async function handleRelinkArchivedAccount(accountId, targetResidentId) {
+    setArchivedAccountBusyId(accountId);
+    setArchivedAccountsError("");
+    setArchivedAccountsMsg("");
+    try {
+      const res = await api.relinkArchivedYearResidentAccount(accountId, targetResidentId, true);
+      setArchivedAccountsMsg(res.message || "Resident account relinked to the active census year.");
+      await fetchArchivedAccounts();
+    } catch (err) {
+      setArchivedAccountsError(err.message || "Failed to relink resident account.");
+    } finally {
+      setArchivedAccountBusyId(null);
+    }
+  }
+
   async function fetchYears(preferredYear = null) {
     setLoadingYears(true);
     setYearsError("");
@@ -173,6 +250,7 @@ function DataManagement() {
       const targetYear = preferredYear ?? selectedRosterYear ?? activeYearObj?.year ?? list[0]?.year ?? 2026;
       setSelectedRosterYear(targetYear);
       fetchYearFamilies(targetYear);
+      fetchArchivedAccounts();
     } catch (err) {
       console.error("Failed to load roster years:", err);
       setYearsError(err.message || "Failed to load roster years.");
@@ -489,6 +567,7 @@ function DataManagement() {
     if (selectedRosterYear) {
       fetchYearFamilies(selectedRosterYear);
     }
+    fetchArchivedAccounts();
   }
 
   // Stage an upload: validates the file but saves nothing to live data.
@@ -2290,6 +2369,259 @@ function DataManagement() {
                 );
               })}
             </div>
+
+            {/* Previous-Year Resident Accounts Guard & Cleanup Panel */}
+            {archivedAccountsData && archivedAccountsData.total_count > 0 && (
+              <div
+                style={{
+                  marginTop: "20px",
+                  border: "1px solid #fed7aa",
+                  background: "#fffbeb",
+                  borderRadius: "12px",
+                  padding: "16px",
+                }}
+              >
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "flex-start",
+                    justifyContent: "space-between",
+                    gap: "12px",
+                    flexWrap: "wrap",
+                    marginBottom: "12px",
+                  }}
+                >
+                  <div>
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: "8px",
+                        fontWeight: 700,
+                        fontSize: "14px",
+                        color: "#9a3412",
+                      }}
+                    >
+                      <FontAwesomeIcon icon={faTriangleExclamation} />
+                      Previous-Year Resident Accounts ({archivedAccountsData.total_count})
+                    </div>
+                    <p
+                      style={{
+                        margin: "4px 0 0",
+                        fontSize: "12.5px",
+                        color: "#7c2d12",
+                        lineHeight: 1.45,
+                      }}
+                    >
+                      These accounts are still linked to an archived census year (not{" "}
+                      <strong>{archivedAccountsData.active_year}</strong>). EvacWay automatically
+                      blocks them from signing in or viewing old evacuation assignments until they
+                      are relinked to the active year.
+                    </p>
+                  </div>
+                  {archivedAccountsData.active_count > 0 && (
+                    <button
+                      type="button"
+                      className="dm-btn dm-btn-secondary"
+                      disabled={archivedAccountBusyId !== null}
+                      onClick={() => handleDeactivateArchivedAccounts({ deactivateAll: true })}
+                      style={{
+                        fontSize: "12px",
+                        padding: "7px 12px",
+                        borderColor: "#fdba74",
+                        color: "#9a3412",
+                        background: "#ffffff",
+                      }}
+                    >
+                      <FontAwesomeIcon
+                        icon={archivedAccountBusyId === "all" ? faCircleNotch : faXmark}
+                        spin={archivedAccountBusyId === "all"}
+                      />
+                      Deactivate All Uncarried ({archivedAccountsData.active_count})
+                    </button>
+                  )}
+                </div>
+
+                {archivedAccountsError && (
+                  <div
+                    className="dm-alert dm-alert-error"
+                    style={{ marginBottom: "10px", fontSize: "12.5px" }}
+                  >
+                    {archivedAccountsError}
+                  </div>
+                )}
+                {archivedAccountsMsg && (
+                  <div
+                    className="dm-alert dm-alert-success"
+                    style={{ marginBottom: "10px", fontSize: "12.5px" }}
+                  >
+                    {archivedAccountsMsg}
+                  </div>
+                )}
+
+                <div className="dm-table-wrapper dm-desktop-table" style={{ background: "#ffffff" }}>
+                  <table className="dm-table">
+                    <thead>
+                      <tr>
+                        <th>Resident</th>
+                        <th>Email</th>
+                        <th>Previous Roster</th>
+                        <th>Status</th>
+                        <th>Action</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {archivedAccountsData.accounts.map((acct) => {
+                        const isBusy = archivedAccountBusyId === acct.id || archivedAccountBusyId === "all";
+                        const topMatch = acct.active_matches?.[0] || null;
+                        return (
+                          <tr key={acct.id}>
+                            <td>
+                              <strong>{acct.resident_name}</strong>
+                            </td>
+                            <td style={{ fontSize: "12.5px", color: "#475569" }}>{acct.email}</td>
+                            <td style={{ fontSize: "12.5px", color: "#475569" }}>
+                              {acct.roster_year} · {acct.barangay_name} ({acct.family_code})
+                            </td>
+                            <td>
+                              {acct.is_active ? (
+                                <span
+                                  className="dm-badge"
+                                  style={{ background: "#fef3c7", color: "#92400e" }}
+                                >
+                                  Blocked (Archived Year)
+                                </span>
+                              ) : (
+                                <span
+                                  className="dm-badge"
+                                  style={{ background: "#f1f5f9", color: "#64748b" }}
+                                >
+                                  Deactivated
+                                </span>
+                              )}
+                            </td>
+                            <td>
+                              <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+                                {topMatch && (
+                                  <button
+                                    type="button"
+                                    className="dm-btn dm-btn-primary"
+                                    disabled={isBusy}
+                                    onClick={() =>
+                                      handleRelinkArchivedAccount(acct.id, topMatch.resident_id)
+                                    }
+                                    style={{ fontSize: "11.5px", padding: "5px 10px" }}
+                                    title={`Relink to ${topMatch.full_name} in ${topMatch.barangay_name} (${topMatch.family_code})`}
+                                  >
+                                    <FontAwesomeIcon
+                                      icon={isBusy ? faCircleNotch : faRotate}
+                                      spin={isBusy}
+                                    />
+                                    Relink to {archivedAccountsData.active_year}
+                                  </button>
+                                )}
+                                {acct.is_active && (
+                                  <button
+                                    type="button"
+                                    className="dm-btn dm-btn-secondary"
+                                    disabled={isBusy}
+                                    onClick={() =>
+                                      handleDeactivateArchivedAccounts({ accountId: acct.id })
+                                    }
+                                    style={{ fontSize: "11.5px", padding: "5px 10px" }}
+                                  >
+                                    Deactivate
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div className="dm-mobile-cards" style={{ marginTop: "8px" }}>
+                  {archivedAccountsData.accounts.map((acct) => {
+                    const isBusy = archivedAccountBusyId === acct.id || archivedAccountBusyId === "all";
+                    const topMatch = acct.active_matches?.[0] || null;
+                    return (
+                      <div
+                        key={acct.id}
+                        className="dm-mobile-card-roster"
+                        style={{ background: "#ffffff", borderColor: "#fed7aa" }}
+                      >
+                        <div className="dm-mobile-card-header">
+                          <span className="dm-mobile-card-name">{acct.resident_name}</span>
+                          {acct.is_active ? (
+                            <span
+                              className="dm-badge"
+                              style={{ background: "#fef3c7", color: "#92400e", fontSize: "11px" }}
+                            >
+                              Blocked (Archived)
+                            </span>
+                          ) : (
+                            <span
+                              className="dm-badge"
+                              style={{ background: "#f1f5f9", color: "#64748b", fontSize: "11px" }}
+                            >
+                              Deactivated
+                            </span>
+                          )}
+                        </div>
+                        <div className="dm-mobile-detail-rows">
+                          <div className="dm-mobile-detail-row">
+                            <span className="dm-mobile-detail-lbl">Email</span>
+                            <span className="dm-mobile-detail-val">{acct.email}</span>
+                          </div>
+                          <div className="dm-mobile-detail-row">
+                            <span className="dm-mobile-detail-lbl">Previous Roster</span>
+                            <span className="dm-mobile-detail-val">
+                              {acct.roster_year} · {acct.barangay_name} ({acct.family_code})
+                            </span>
+                          </div>
+                        </div>
+                        {(topMatch || acct.is_active) && (
+                          <div style={{ display: "flex", gap: "8px", marginTop: "6px", flexWrap: "wrap" }}>
+                            {topMatch && (
+                              <button
+                                type="button"
+                                className="dm-btn dm-btn-primary"
+                                disabled={isBusy}
+                                onClick={() =>
+                                  handleRelinkArchivedAccount(acct.id, topMatch.resident_id)
+                                }
+                                style={{ flex: 1, justifyContent: "center", fontSize: "12px", padding: "7px 10px" }}
+                              >
+                                <FontAwesomeIcon
+                                  icon={isBusy ? faCircleNotch : faRotate}
+                                  spin={isBusy}
+                                />
+                                Relink to {archivedAccountsData.active_year}
+                              </button>
+                            )}
+                            {acct.is_active && (
+                              <button
+                                type="button"
+                                className="dm-btn dm-btn-secondary"
+                                disabled={isBusy}
+                                onClick={() =>
+                                  handleDeactivateArchivedAccounts({ accountId: acct.id })
+                                }
+                                style={{ fontSize: "12px", padding: "7px 12px" }}
+                              >
+                                Deactivate
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </>
         )}
       </div>
@@ -2311,52 +2643,66 @@ function DataManagement() {
             </p>
           </div>
 
-          {/* Sub-tabs Switcher */}
+          {/* Sub-tabs Switcher (Desktop tabs + Mobile button selector) */}
           <div className="dm-subtabs">
+            {DATA_MANAGEMENT_TABS.map((tab) => (
+              <button
+                key={tab.key}
+                type="button"
+                className={`dm-subtab-btn ${activeSubtab === tab.key ? "is-active" : ""}`}
+                onClick={() => {
+                  setActiveSubtab(tab.key);
+                  setErrorMsg("");
+                }}
+              >
+                <FontAwesomeIcon icon={tab.icon} />
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="dm-mobile-tab-picker" ref={mobileSubtabRef}>
             <button
               type="button"
-              className={`dm-subtab-btn ${activeSubtab === "import" ? "is-active" : ""}`}
-              onClick={() => {
-                setActiveSubtab("import");
-                setErrorMsg("");
-              }}
+              className={`dm-mobile-tab-trigger ${mobileSubtabMenuOpen ? "is-open" : ""}`}
+              aria-expanded={mobileSubtabMenuOpen}
+              aria-haspopup="listbox"
+              onClick={() => setMobileSubtabMenuOpen((prev) => !prev)}
             >
-              <FontAwesomeIcon icon={faFileExcel} />
-              Import Residents
+              <span className="dm-mobile-tab-trigger-main">
+                <FontAwesomeIcon icon={activeSubtabMeta.icon} className="dm-mobile-tab-trigger-icon" />
+                <span className="dm-mobile-tab-trigger-label">{activeSubtabMeta.label}</span>
+              </span>
+              <FontAwesomeIcon icon={faChevronDown} className="dm-mobile-tab-trigger-chevron" />
             </button>
-            <button
-              type="button"
-              className={`dm-subtab-btn ${activeSubtab === "barangays" ? "is-active" : ""}`}
-              onClick={() => {
-                setActiveSubtab("barangays");
-                setErrorMsg("");
-              }}
-            >
-              <FontAwesomeIcon icon={faBuilding} />
-              Barangays
-            </button>
-            <button
-              type="button"
-              className={`dm-subtab-btn ${activeSubtab === "shelter_metadata" ? "is-active" : ""}`}
-              onClick={() => {
-                setActiveSubtab("shelter_metadata");
-                setErrorMsg("");
-              }}
-            >
-              <FontAwesomeIcon icon={faSliders} />
-              Center Types & Amenities
-            </button>
-            <button
-              type="button"
-              className={`dm-subtab-btn ${activeSubtab === "years" ? "is-active" : ""}`}
-              onClick={() => {
-                setActiveSubtab("years");
-                setErrorMsg("");
-              }}
-            >
-              <FontAwesomeIcon icon={faCalendarDays} />
-              Years
-            </button>
+
+            {mobileSubtabMenuOpen && (
+              <div className="dm-mobile-tab-menu" role="listbox" aria-label="Data management sections">
+                {DATA_MANAGEMENT_TABS.map((tab) => {
+                  const isActive = activeSubtab === tab.key;
+                  return (
+                    <button
+                      key={tab.key}
+                      type="button"
+                      role="option"
+                      aria-selected={isActive}
+                      className={`dm-mobile-tab-option ${isActive ? "is-active" : ""}`}
+                      onClick={() => {
+                        setActiveSubtab(tab.key);
+                        setErrorMsg("");
+                        setMobileSubtabMenuOpen(false);
+                      }}
+                    >
+                      <span className="dm-mobile-tab-option-main">
+                        <FontAwesomeIcon icon={tab.icon} className="dm-mobile-tab-option-icon" />
+                        <span>{tab.label}</span>
+                      </span>
+                      {isActive && <FontAwesomeIcon icon={faCheck} className="dm-mobile-tab-option-check" />}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
 
@@ -2413,13 +2759,12 @@ function DataManagement() {
                 </p>
               </div>
 
-              <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}>
+              <div className="dm-import-actions">
                 <button
                   type="button"
-                  className="dm-btn dm-btn-secondary"
+                  className="dm-template-btn"
                   onClick={() => setShowExcelPreview(true)}
                   title="View required Excel format, column definitions and sample rows"
-                  style={{ fontSize: "13px", padding: "8px 14px" }}
                 >
                   <FontAwesomeIcon icon={faEye} />
                   Preview Excel Format
@@ -2442,7 +2787,7 @@ function DataManagement() {
 
                 <button
                   type="button"
-                  className="dm-btn dm-btn-secondary"
+                  className="dm-template-btn"
                   onClick={() =>
                     handleExportMasterlist({
                       barangayId: selectedImportBarangayId || undefined,
@@ -2454,7 +2799,6 @@ function DataManagement() {
                       ? `Export registered families and residents for ${selectedImportBarangay.name} (.xlsx)`
                       : "Export registered families and residents to Excel"
                   }
-                  style={{ fontSize: "13px", padding: "8px 14px", background: "#f8fafc", borderColor: "#cbd5e1", color: "#334155" }}
                 >
                   <FontAwesomeIcon icon={exportingMasterlist ? faCircleNotch : faFileExport} spin={exportingMasterlist} />
                   {exportingMasterlist ? "Exporting..." : "Export Area Masterlist"}

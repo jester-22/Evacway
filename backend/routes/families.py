@@ -1,6 +1,9 @@
 import csv
 import io
+import json
+import os
 import re
+import tempfile
 import uuid
 import time
 from datetime import date, datetime
@@ -42,22 +45,120 @@ from utils import role_required
 # ---------------------------------------------------------
 # STAGING STORE FOR VALIDATED-BUT-UNCOMMITTED IMPORTS
 # ---------------------------------------------------------
-# token -> {preview, filename, expires_at, created_by}
+# token -> {file_bytes, preview, filename, barangay_id, expires_at, created_by}
+# Also mirrored to a temp directory so multi-worker deployments (e.g. Gunicorn)
+# and worker restarts can commit a token staged by another worker.
 STAGED_IMPORTS = {}
 STAGING_TTL_SECONDS = 900          # 15 minutes
 MAX_FILE_SIZE = 10 * 1024 * 1024   # 10 MB
+MAX_STAGED_PER_USER = 3
+STAGING_DIR = os.path.join(tempfile.gettempdir(), 'evacway_staged_imports')
+_STAGING_TOKEN_RE = re.compile(r'^[a-f0-9-]{36}$')
 
 # Excel files (OOXML) are ZIP archives and start with 'PK' magic bytes.
 # We check content by magic bytes, not just the file extension.
 EXCEL_MAGIC = b'PK\x03\x04'
 
 
+def _staged_file_paths(token):
+    if not token or not isinstance(token, str) or not _STAGING_TOKEN_RE.match(token):
+        return None, None
+    return (
+        os.path.join(STAGING_DIR, f'{token}.json'),
+        os.path.join(STAGING_DIR, f'{token}.xlsx'),
+    )
+
+
+def _save_staged_import(token, entry):
+    """Store staged upload in memory and mirror to disk for multi-worker safety."""
+    STAGED_IMPORTS[token] = entry
+    meta_path, xlsx_path = _staged_file_paths(token)
+    if not meta_path or not xlsx_path:
+        return
+    try:
+        os.makedirs(STAGING_DIR, exist_ok=True)
+        with open(xlsx_path, 'wb') as f_xlsx:
+            f_xlsx.write(entry['file_bytes'])
+        meta = {
+            'filename': entry.get('filename', 'import.xlsx'),
+            'barangay_id': entry.get('barangay_id'),
+            'expires_at': entry.get('expires_at'),
+            'created_by': str(entry.get('created_by', '')),
+        }
+        with open(meta_path, 'w', encoding='utf-8') as f_meta:
+            json.dump(meta, f_meta)
+    except OSError:
+        # In-memory entry remains usable if temp storage is unavailable.
+        pass
+
+
+def _get_staged_import(token):
+    """Retrieve a staged upload from memory, falling back to disk across workers."""
+    if not token or not isinstance(token, str):
+        return None
+    entry = STAGED_IMPORTS.get(token)
+    if entry is not None:
+        return entry
+    meta_path, xlsx_path = _staged_file_paths(token)
+    if not meta_path or not xlsx_path:
+        return None
+    if not (os.path.isfile(meta_path) and os.path.isfile(xlsx_path)):
+        return None
+    try:
+        with open(meta_path, 'r', encoding='utf-8') as f_meta:
+            meta = json.load(f_meta)
+        with open(xlsx_path, 'rb') as f_xlsx:
+            file_bytes = f_xlsx.read()
+        entry = {
+            'file_bytes': file_bytes,
+            'filename': meta.get('filename', 'import.xlsx'),
+            'barangay_id': meta.get('barangay_id'),
+            'expires_at': float(meta.get('expires_at', 0)),
+            'created_by': str(meta.get('created_by', '')),
+        }
+        STAGED_IMPORTS[token] = entry
+        return entry
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def _delete_staged_import(token):
+    """Remove a staged upload from both memory and disk."""
+    STAGED_IMPORTS.pop(token, None)
+    meta_path, xlsx_path = _staged_file_paths(token)
+    for path in (meta_path, xlsx_path):
+        if path:
+            try:
+                if os.path.exists(path):
+                    os.remove(path)
+            except OSError:
+                pass
+
+
 def _cleanup_staged_imports():
-    """Remove expired entries from the in-memory staging store."""
+    """Remove expired entries from memory and the temp staging directory."""
     now = time.time()
     for token in list(STAGED_IMPORTS.keys()):
         if STAGED_IMPORTS[token]['expires_at'] < now:
-            del STAGED_IMPORTS[token]
+            _delete_staged_import(token)
+    try:
+        if os.path.isdir(STAGING_DIR):
+            for fname in os.listdir(STAGING_DIR):
+                if not fname.endswith('.json'):
+                    continue
+                token = fname[:-5]
+                meta_path, _ = _staged_file_paths(token)
+                if not meta_path:
+                    continue
+                try:
+                    with open(meta_path, 'r', encoding='utf-8') as f_meta:
+                        meta = json.load(f_meta)
+                    if float(meta.get('expires_at', 0)) < now:
+                        _delete_staged_import(token)
+                except (OSError, ValueError, TypeError):
+                    _delete_staged_import(token)
+    except OSError:
+        pass
 
 
 class _BytesFileWrapper:
@@ -177,6 +278,22 @@ def _sync_barangay_population(barangay_id):
     return
 
 
+def _build_head_resident_from_name(family_id, head_name):
+    """Build a Household Head Resident record from a household's head_name string."""
+    parts = re.sub(r'\s+', ' ', str(head_name or '').strip()).split(' ')
+    first_name = (parts[0] if parts and parts[0] else 'Head')[:100]
+    middle_name = (' '.join(parts[1:-1])[:100] if len(parts) > 2 else None)
+    last_name = (parts[-1][:100] if len(parts) > 1 else '')
+    return Resident(
+        family_id=family_id,
+        first_name=first_name,
+        middle_name=middle_name,
+        last_name=last_name,
+        is_head_of_family=True,
+        relationship_to_head='Household Head',
+    )
+
+
 def _sync_household_and_barangay(family, old_barangay_id=None):
     if not family:
         return []
@@ -188,18 +305,7 @@ def _sync_household_and_barangay(family, old_barangay_id=None):
     barangay_name = family.barangay.name if family.barangay else ''
 
     if not residents and family.head_name:
-        parts = re.sub(r'\s+', ' ', str(family.head_name).strip()).split(' ')
-        first_name = parts[0] if parts else 'Head'
-        middle_name = ' '.join(parts[1:-1]) if len(parts) > 2 else None
-        last_name = parts[-1] if len(parts) > 1 else ''
-        head_res = Resident(
-            family_id=family.id,
-            first_name=first_name,
-            middle_name=middle_name,
-            last_name=last_name,
-            is_head_of_family=True,
-            relationship_to_head='Household Head',
-        )
+        head_res = _build_head_resident_from_name(family.id, family.head_name)
         db.session.add(head_res)
         db.session.flush()
         residents = [head_res]
@@ -1135,6 +1241,10 @@ def _empty_preview_result(errors=None, target_barangay=None):
         'skipped_households': 0,
         'new_members_to_add': 0,
         'members_to_fill': 0,
+        'previous_year': None,
+        'returning_unchanged_households': 0,
+        'returning_changed_households': 0,
+        'brand_new_households': 0,
         'other_barangay_rows': [],
         'other_barangay_skipped': 0,
         'target_barangay': {
@@ -1332,6 +1442,47 @@ def _preview_family_workbook(file_storage, target_barangay=None):
             errors.append({'row': row_number, 'message': 'Family Code or Head of Family exceeds maximum allowed length.'})
             continue
 
+        row_contact = cell_contact_at(row, idx_contact) or None
+        gender = cell_at(row, idx_gender) or None
+        alternate_contact = cell_contact_at(row, idx_alt_contact) or None
+        relationship_to_head = cell_at(row, idx_rel) or None
+        is_head_flag = _parse_boolean_cell(cell_raw_at(row, idx_is_head), 'Is Head of Family', row_number, warnings)
+        is_pwd = _parse_boolean_cell(cell_raw_at(row, idx_is_pwd), 'Is PWD', row_number, warnings)
+        disability_type = cell_at(row, idx_disability_type) or None
+        disability_notes = cell_at(row, idx_disability_notes) or None
+        is_pregnant = _parse_boolean_cell(cell_raw_at(row, idx_is_pregnant), 'Is Pregnant', row_number, warnings)
+        is_lactating = _parse_boolean_cell(cell_raw_at(row, idx_is_lactating), 'Is Lactating', row_number, warnings)
+        is_solo_parent = _parse_boolean_cell(cell_raw_at(row, idx_is_solo_parent), 'Is Solo Parent', row_number, warnings)
+        needs_assistance = _parse_boolean_cell(cell_raw_at(row, idx_needs_assistance), 'Needs Assistance', row_number, warnings)
+        medical_notes = cell_at(row, idx_medical_notes) or None
+        notes = cell_at(row, idx_notes) or None
+        remarks = cell_at(row, idx_remarks) or None
+        vulnerable_members = cell_at(row, idx_vulnerable) or None
+        member_contact = cell_contact_at(row, idx_member_contact) or None
+
+        length_checks = (
+            (first_name, 100, 'Member First Name'),
+            (middle_name, 100, 'Member Middle Name'),
+            (last_name, 100, 'Member Last Name'),
+            (suffix, 20, 'Suffix'),
+            (gender, 20, 'Gender'),
+            (row_contact, 20, 'Contact Number'),
+            (member_contact, 20, 'Member Contact'),
+            (alternate_contact, 50, 'Alternate Contact'),
+            (relationship_to_head, 50, 'Relationship to Head'),
+            (disability_type, 100, 'Disability Type'),
+            (address, 255, 'Address'),
+            (vulnerable_members, 255, 'Vulnerable Members'),
+        )
+        length_errors = [
+            f'{label} exceeds maximum length of {max_len} characters'
+            for val, max_len, label in length_checks
+            if val and len(val) > max_len
+        ]
+        if length_errors:
+            errors.append({'row': row_number, 'message': '; '.join(length_errors) + '.'})
+            continue
+
         existing_group = families_by_key.get(import_key)
         if existing_group is None:
             metadata = {
@@ -1340,8 +1491,10 @@ def _preview_family_workbook(file_storage, target_barangay=None):
                 'head_name': head_name,
                 'barangay_id': barangay.id,
                 'barangay': barangay.name,
-                'contact_number': cell_contact_at(row, idx_contact) or None,
+                'contact_number': row_contact or member_contact,
                 'address': address or None,
+                'remarks': remarks,
+                'vulnerable_members': vulnerable_members,
                 'declared_count': int(raw_fam_count) if (raw_fam_count and raw_fam_count.isdigit()) else None,
                 'members': [],
                 'source_rows': [row_number],
@@ -1360,23 +1513,15 @@ def _preview_family_workbook(file_storage, target_barangay=None):
                 )
             if existing_group.get('declared_count') is None and raw_fam_count and raw_fam_count.isdigit():
                 existing_group['declared_count'] = int(raw_fam_count)
-
-        gender = cell_at(row, idx_gender) or None
-        alternate_contact = cell_contact_at(row, idx_alt_contact) or None
-        relationship_to_head = cell_at(row, idx_rel) or None
-        is_head_flag = _parse_boolean_cell(cell_raw_at(row, idx_is_head), 'Is Head of Family', row_number, warnings)
-        is_pwd = _parse_boolean_cell(cell_raw_at(row, idx_is_pwd), 'Is PWD', row_number, warnings)
-        disability_type = cell_at(row, idx_disability_type) or None
-        disability_notes = cell_at(row, idx_disability_notes) or None
-        is_pregnant = _parse_boolean_cell(cell_raw_at(row, idx_is_pregnant), 'Is Pregnant', row_number, warnings)
-        is_lactating = _parse_boolean_cell(cell_raw_at(row, idx_is_lactating), 'Is Lactating', row_number, warnings)
-        is_solo_parent = _parse_boolean_cell(cell_raw_at(row, idx_is_solo_parent), 'Is Solo Parent', row_number, warnings)
-        needs_assistance = _parse_boolean_cell(cell_raw_at(row, idx_needs_assistance), 'Needs Assistance', row_number, warnings)
-        medical_notes = cell_at(row, idx_medical_notes) or None
-        notes = cell_at(row, idx_notes) or None
-        remarks = cell_at(row, idx_remarks) or None
-        vulnerable_members = cell_at(row, idx_vulnerable) or None
-        member_contact = cell_contact_at(row, idx_member_contact) or None
+            # Backfill household-level fields if earlier rows left them blank
+            if not existing_group.get('contact_number') and (row_contact or member_contact):
+                existing_group['contact_number'] = row_contact or member_contact
+            if not existing_group.get('address') and address:
+                existing_group['address'] = address
+            if not existing_group.get('remarks') and remarks:
+                existing_group['remarks'] = remarks
+            if not existing_group.get('vulnerable_members') and vulnerable_members:
+                existing_group['vulnerable_members'] = vulnerable_members
 
         member_name = ' '.join(part for part in (first_name, middle_name, last_name, suffix) if part)
         member_dict = {
@@ -1386,7 +1531,7 @@ def _preview_family_workbook(file_storage, target_barangay=None):
             'suffix': suffix,
             'date_of_birth': dob,
             'full_name': member_name,
-            'contact_number': member_contact or cell_contact_at(row, idx_contact) or existing_group['contact_number'],
+            'contact_number': member_contact or row_contact or existing_group['contact_number'],
             'address': address or existing_group['address'],
             'gender': gender,
             'alternate_contact': alternate_contact,
@@ -1401,8 +1546,8 @@ def _preview_family_workbook(file_storage, target_barangay=None):
             'needs_assistance': needs_assistance,
             'medical_notes': medical_notes,
             'notes': notes,
-            'remarks': remarks,
-            'vulnerable_members': vulnerable_members,
+            'remarks': remarks or existing_group['remarks'],
+            'vulnerable_members': vulnerable_members or existing_group['vulnerable_members'],
             'row': row_number,
         }
 
@@ -1427,15 +1572,18 @@ def _preview_family_workbook(file_storage, target_barangay=None):
                 f'The file says "{family["head_name"]}" has {family["declared_count"]} family members, but {len(family["members"])} row(s) were found.'
             )
 
-        # Check if head appears as a member
-        if not any(
-            _normalize_text(m['full_name']) == _normalize_text(family['head_name']) or
-            _normalize_text(f"{m['first_name']} {m['last_name']}") == _normalize_text(family['head_name'])
-            for m in family['members']
-        ):
-            warnings.append(
-                f'The head "{family["head_name"]}" is not listed as a member row. A record for the head will be added automatically.'
-            )
+        # Backfill household-level fields onto any earlier member rows that left them blank
+        for m in family['members']:
+            if not m.get('contact_number') and family.get('contact_number'):
+                m['contact_number'] = family['contact_number']
+            if not m.get('address') and family.get('address'):
+                m['address'] = family['address']
+            if not m.get('remarks') and family.get('remarks'):
+                m['remarks'] = family['remarks']
+            if not m.get('vulnerable_members') and family.get('vulnerable_members'):
+                m['vulnerable_members'] = family['vulnerable_members']
+
+        family['auto_add_head'] = False
 
     # -------------------------------------------------------------------------
     # CLASSIFY AGAINST ACTIVE-YEAR DATABASE: NEW / UPDATED / SKIPPED / CONFLICT
@@ -1560,6 +1708,20 @@ def _preview_family_workbook(file_storage, target_barangay=None):
             family['members_to_fill'] = []
             family['existing_members'] = []
 
+            # Only auto-add a head resident on NEW families when the head is not listed
+            # (and no row is already flagged as Household Head).
+            has_head_row = any(
+                _normalize_text(m['full_name']) == _normalize_text(family['head_name'])
+                or _normalize_text(f"{m['first_name']} {m['last_name']}") == _normalize_text(family['head_name'])
+                or m.get('is_head_of_family') is True
+                for m in family['members']
+            )
+            if not has_head_row:
+                family['auto_add_head'] = True
+                warnings.append(
+                    f'The head "{family["head_name"]}" is not listed as a member row. A record for the head will be added automatically.'
+                )
+
             # Compare against most recent archived year so admins know returning vs brand-new families
             prev_match = prev_by_code.get(code_str.casefold()) or prev_by_head_brgy.get(
                 (family['barangay_id'], _normalize_text(family['head_name']))
@@ -1641,8 +1803,11 @@ def _preview_family_workbook(file_storage, target_barangay=None):
             'barangay_id': f['barangay_id'],
             'contact_number': f['contact_number'],
             'address': f['address'],
+            'remarks': f.get('remarks'),
+            'vulnerable_members': f.get('vulnerable_members'),
             'member_count': f['member_count'],
             'status': f.get('status', 'new'),
+            'auto_add_head': bool(f.get('auto_add_head')),
             'db_family_id': f.get('db_family_id'),
             'new_members': f.get('new_members', []),
             'members_to_fill': f.get('members_to_fill', []),
@@ -1702,6 +1867,118 @@ def _relink_previous_year_resident_accounts(prev_family_id, new_member_pairs):
     return relinked
 
 
+FAMILY_LEVEL_FILL_FIELDS = {'address', 'contact_number', 'remarks', 'vulnerable_members'}
+
+
+def _parse_uploader_id(raw_identity):
+    try:
+        return int(str(raw_identity).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def _commit_preview_families(preview, active_year, uploader_identity):
+    """Apply a validated import preview inside the active DB transaction."""
+    uploader_id = _parse_uploader_id(uploader_identity)
+    created_count = 0
+    updated_count = 0
+    skipped_count = 0
+    residents_created = 0
+    members_filled_count = 0
+    affected_barangay_ids = set()
+
+    for item in preview['families']:
+        status = item.get('status')
+        if status == 'new':
+            family = Family(
+                roster_year_id=active_year.id,
+                barangay_id=item['barangay_id'],
+                family_code=item['family_code'],
+                head_name=item['head_name'],
+                member_count=len(item['members']),
+                contact_number=item.get('contact_number'),
+                address=item.get('address'),
+                remarks=item.get('remarks'),
+                vulnerable_members=item.get('vulnerable_members'),
+                uploaded_by=uploader_id,
+                evacuation_status='Unassigned',
+            )
+            db.session.add(family)
+            db.session.flush()
+            affected_barangay_ids.add(item['barangay_id'])
+
+            created_pairs = []
+            for member in item['members']:
+                res = _make_resident_model(
+                    member, family, item['head_name'], item['barangay'], item.get('address'), uploader_id
+                )
+                db.session.add(res)
+                created_pairs.append((member, res))
+                residents_created += 1
+
+            if item.get('auto_add_head'):
+                head_res = _build_head_resident_from_name(family.id, item['head_name'])
+                db.session.add(head_res)
+                created_pairs.append(({
+                    'first_name': head_res.first_name,
+                    'middle_name': head_res.middle_name,
+                    'last_name': head_res.last_name,
+                    'full_name': head_res.get_full_name(),
+                }, head_res))
+                residents_created += 1
+
+            db.session.flush()
+            if item.get('previous_year_family_id'):
+                _relink_previous_year_resident_accounts(item['previous_year_family_id'], created_pairs)
+            _sync_household_and_barangay(family)
+            created_count += 1
+
+        elif status == 'updated':
+            family = db.session.get(Family, item['db_family_id'])
+            if not family:
+                continue
+            affected_barangay_ids.add(family.barangay_id)
+
+            for member in item.get('new_members', []):
+                res = _make_resident_model(
+                    member, family, family.head_name, item['barangay'], item.get('address'), uploader_id
+                )
+                db.session.add(res)
+                residents_created += 1
+
+            for fill in item.get('members_to_fill', []):
+                res = db.session.get(Resident, fill['resident_id'])
+                if res:
+                    for field, val in fill.get('updates', {}).items():
+                        if field in FAMILY_LEVEL_FILL_FIELDS:
+                            current_fam_val = getattr(family, field, None)
+                            if current_fam_val is None or str(current_fam_val).strip() == '':
+                                setattr(family, field, val)
+                            continue
+                        if field == 'date_of_birth':
+                            val = _parse_past_dob(val)
+                        setattr(res, field, val)
+                    members_filled_count += 1
+
+            db.session.flush()
+            _sync_household_and_barangay(family)
+            updated_count += 1
+
+        elif status == 'skipped':
+            skipped_count += 1
+
+    for bid in affected_barangay_ids:
+        _sync_barangay_population(bid)
+
+    return {
+        'created_count': created_count,
+        'updated_count': updated_count,
+        'skipped_count': skipped_count,
+        'residents_created': residents_created,
+        'members_filled_count': members_filled_count,
+    }
+
+
 @families_bp.route('/api/families/import', methods=['POST'])
 @role_required('admin')
 def import_families():
@@ -1739,85 +2016,22 @@ def import_families():
     if not active_year:
         return jsonify({'error': 'No active roster year found. Please configure an active roster year first.'}), 400
 
-    # Execute commit inside single transaction
-    created_count = 0
-    updated_count = 0
-    skipped_count = 0
-    residents_created = 0
-    members_filled_count = 0
-    affected_barangay_ids = set()
-
     try:
-        for item in preview['families']:
-            status = item.get('status')
-            if status == 'new':
-                family = Family(
-                    roster_year_id=active_year.id,
-                    barangay_id=item['barangay_id'],
-                    family_code=item['family_code'],
-                    head_name=item['head_name'],
-                    member_count=len(item['members']),
-                    contact_number=item['contact_number'],
-                    evacuation_status='Unassigned',
-                )
-                db.session.add(family)
-                db.session.flush()
-                affected_barangay_ids.add(item['barangay_id'])
+        counts = _commit_preview_families(preview, active_year, get_jwt_identity())
+        created_count = counts['created_count']
+        updated_count = counts['updated_count']
+        skipped_count = counts['skipped_count']
+        residents_created = counts['residents_created']
+        members_filled_count = counts['members_filled_count']
 
-                created_pairs = []
-                for member in item['members']:
-                    res = _make_resident_model(
-                        member, family, item['head_name'], item['barangay'], item['address'], get_jwt_identity()
-                    )
-                    db.session.add(res)
-                    created_pairs.append((member, res))
-                    residents_created += 1
-
-                db.session.flush()
-                if item.get('previous_year_family_id'):
-                    _relink_previous_year_resident_accounts(item['previous_year_family_id'], created_pairs)
-                _sync_household_and_barangay(family)
-                created_count += 1
-
-            elif status == 'updated':
-                family = db.session.get(Family, item['db_family_id'])
-                if not family:
-                    continue
-                affected_barangay_ids.add(family.barangay_id)
-
-                for member in item.get('new_members', []):
-                    res = _make_resident_model(
-                        member, family, family.head_name, item['barangay'], item['address'], get_jwt_identity()
-                    )
-                    db.session.add(res)
-                    residents_created += 1
-
-                for fill in item.get('members_to_fill', []):
-                    res = db.session.get(Resident, fill['resident_id'])
-                    if res:
-                        for field, val in fill.get('updates', {}).items():
-                            if field == 'date_of_birth':
-                                val = _parse_past_dob(val)
-                            setattr(res, field, val)
-                        members_filled_count += 1
-
-                db.session.flush()
-                _sync_household_and_barangay(family)
-                updated_count += 1
-
-            elif status == 'skipped':
-                skipped_count += 1
-
-        for bid in affected_barangay_ids:
-            _sync_barangay_population(bid)
-
+        log_action = (
+            f'Imported Excel roster: {created_count} created, {updated_count} updated '
+            f'({residents_created} residents added, {members_filled_count} members with blank fields filled), '
+            f'{skipped_count} skipped'
+        )[:255]
         db.session.add(SystemLog(
-            user_id=get_jwt_identity(),
-            action=(
-                f'Imported Excel roster: {created_count} created, {updated_count} updated '
-                f'({residents_created} residents added, {members_filled_count} members with blank fields filled), '
-                f'{skipped_count} skipped'
-            ),
+            user_id=_parse_uploader_id(get_jwt_identity()),
+            action=log_action,
         ))
         db.session.commit()
     except Exception as e:
@@ -1882,23 +2096,29 @@ def stage_family_import():
             'error': f'The workbook could not be read: {str(e)}'
         }), 400
 
+    _cleanup_staged_imports()
     current_user = str(get_jwt_identity())
-    for old_token in [
-        key for key, value in STAGED_IMPORTS.items()
-        if str(value.get('created_by')) == current_user
-    ]:
-        del STAGED_IMPORTS[old_token]
+    user_tokens = sorted(
+        (
+            (value.get('expires_at', 0), key)
+            for key, value in STAGED_IMPORTS.items()
+            if str(value.get('created_by')) == current_user
+        ),
+        key=lambda item: item[0],
+    )
+    while len(user_tokens) >= MAX_STAGED_PER_USER:
+        _, oldest_token = user_tokens.pop(0)
+        _delete_staged_import(oldest_token)
 
     token = str(uuid.uuid4())
-    STAGED_IMPORTS[token] = {
+    _save_staged_import(token, {
         'file_bytes': file_bytes,
         'preview': preview,
         'filename': file_storage.filename or 'import.xlsx',
         'barangay_id': target_barangay.id,
         'expires_at': time.time() + STAGING_TTL_SECONDS,
         'created_by': current_user,
-    }
-    _cleanup_staged_imports()
+    })
 
     # Send optimized family payload to the frontend for the review UI
     slim_families = [
@@ -1911,6 +2131,8 @@ def stage_family_import():
             'address': f.get('address'),
             'member_count': f['member_count'],
             'status': f.get('status', 'new'),
+            'auto_add_head': bool(f.get('auto_add_head')),
+            'previous_year_match': f.get('previous_year_match'),
             'db_family_id': f.get('db_family_id'),
             'new_members': [
                 {'full_name': m.get('full_name') or f"{m.get('first_name', '')} {m.get('last_name', '')}".strip()}
@@ -1944,6 +2166,10 @@ def stage_family_import():
         'skipped_households': preview['skipped_households'],
         'new_members_to_add': preview['new_members_to_add'],
         'members_to_fill': preview['members_to_fill'],
+        'previous_year': preview.get('previous_year'),
+        'returning_unchanged_households': preview.get('returning_unchanged_households', 0),
+        'returning_changed_households': preview.get('returning_changed_households', 0),
+        'brand_new_households': preview.get('brand_new_households', 0),
         'other_barangay_rows': preview.get('other_barangay_rows', []),
         'other_barangay_skipped': preview.get('other_barangay_skipped', 0),
         'can_import': preview['can_import'],
@@ -1964,14 +2190,14 @@ def commit_family_import():
             'error': 'This upload has expired. Please upload the file again.'
         }), 400
 
-    staged = STAGED_IMPORTS.get(token)
+    staged = _get_staged_import(token)
     if not staged:
         return jsonify({
             'error': 'This upload has expired. Please upload the file again.'
         }), 400
 
     if time.time() > staged['expires_at']:
-        del STAGED_IMPORTS[token]
+        _delete_staged_import(token)
         return jsonify({
             'error': 'This upload has expired. Please upload the file again.'
         }), 400
@@ -2005,92 +2231,30 @@ def commit_family_import():
     if not active_year:
         return jsonify({'error': 'No active roster year found. Please configure an active roster year first.'}), 400
 
-    created_count = 0
-    updated_count = 0
-    skipped_count = 0
-    residents_created = 0
-    members_filled_count = 0
-    affected_barangay_ids = set()
-
     try:
-        for item in preview['families']:
-            status = item.get('status')
-            if status == 'new':
-                family = Family(
-                    roster_year_id=active_year.id,
-                    barangay_id=item['barangay_id'],
-                    family_code=item['family_code'],
-                    head_name=item['head_name'],
-                    member_count=len(item['members']),
-                    contact_number=item['contact_number'],
-                    evacuation_status='Unassigned',
-                )
-                db.session.add(family)
-                db.session.flush()
-                affected_barangay_ids.add(item['barangay_id'])
-
-                created_pairs = []
-                for member in item['members']:
-                    res = _make_resident_model(
-                        member, family, item['head_name'], item['barangay'], item['address'], get_jwt_identity()
-                    )
-                    db.session.add(res)
-                    created_pairs.append((member, res))
-                    residents_created += 1
-
-                db.session.flush()
-                if item.get('previous_year_family_id'):
-                    _relink_previous_year_resident_accounts(item['previous_year_family_id'], created_pairs)
-                _sync_household_and_barangay(family)
-                created_count += 1
-
-            elif status == 'updated':
-                family = db.session.get(Family, item['db_family_id'])
-                if not family:
-                    continue
-                affected_barangay_ids.add(family.barangay_id)
-
-                for member in item.get('new_members', []):
-                    res = _make_resident_model(
-                        member, family, family.head_name, item['barangay'], item['address'], get_jwt_identity()
-                    )
-                    db.session.add(res)
-                    residents_created += 1
-
-                for fill in item.get('members_to_fill', []):
-                    res = db.session.get(Resident, fill['resident_id'])
-                    if res:
-                        for field, val in fill.get('updates', {}).items():
-                            if field == 'date_of_birth':
-                                val = _parse_past_dob(val)
-                            setattr(res, field, val)
-                        members_filled_count += 1
-
-                db.session.flush()
-                _sync_household_and_barangay(family)
-                updated_count += 1
-
-            elif status == 'skipped':
-                skipped_count += 1
-
-        for bid in affected_barangay_ids:
-            _sync_barangay_population(bid)
+        counts = _commit_preview_families(preview, active_year, get_jwt_identity())
+        created_count = counts['created_count']
+        updated_count = counts['updated_count']
+        skipped_count = counts['skipped_count']
+        residents_created = counts['residents_created']
+        members_filled_count = counts['members_filled_count']
 
         barangay_scope_label = f' for Barangay {target_barangay.name}' if target_barangay else ''
+        log_action = (
+            f'Imported Excel roster{barangay_scope_label}: {created_count} created, {updated_count} updated '
+            f'({residents_created} residents added, {members_filled_count} members with blank fields filled), '
+            f'{skipped_count} skipped'
+        )[:255]
         db.session.add(SystemLog(
-            user_id=get_jwt_identity(),
-            action=(
-                f'Imported Excel roster{barangay_scope_label}: {created_count} created, {updated_count} updated '
-                f'({residents_created} residents added, {members_filled_count} members with blank fields filled), '
-                f'{skipped_count} skipped'
-            ),
+            user_id=_parse_uploader_id(get_jwt_identity()),
+            action=log_action,
         ))
         db.session.commit()
     except Exception as e:
         db.session.rollback()
         return jsonify({'error': f'Import failed: {str(e)}'}), 500
 
-    del STAGED_IMPORTS[token]
+    _delete_staged_import(token)
     _cleanup_staged_imports()
 
     return jsonify({
@@ -3671,4 +3835,232 @@ def carry_over_roster_year(source_year):
         'relinked_accounts': relinked_accounts,
         'carried_assignments': carried_assignments,
     }), 200
+
+
+# =========================================================
+# ARCHIVED-YEAR RESIDENT ACCOUNTS (ADMIN REVIEW / DEACTIVATE / RELINK)
+# =========================================================
+@families_bp.route('/api/roster-years/archived-accounts', methods=['GET'])
+@jwt_required()
+@role_required('admin')
+def list_archived_year_resident_accounts():
+    """List ResidentAccount records still linked to a previous (archived) roster year."""
+    active_year = get_or_create_active_year()
+    if not active_year:
+        return jsonify({
+            'active_year': None,
+            'active_count': 0,
+            'deactivated_count': 0,
+            'total_count': 0,
+            'accounts': [],
+        }), 200
+
+    rows = (
+        db.session.query(ResidentAccount, Resident, Family, Barangay, RosterYear)
+        .join(Resident, Resident.id == ResidentAccount.resident_id)
+        .join(Family, Family.id == Resident.family_id)
+        .join(Barangay, Barangay.id == Family.barangay_id)
+        .join(RosterYear, RosterYear.id == Family.roster_year_id)
+        .filter(Family.roster_year_id != active_year.id)
+        .order_by(ResidentAccount.is_active.desc(), RosterYear.year.desc(), ResidentAccount.id.asc())
+        .all()
+    )
+
+    if not rows:
+        return jsonify({
+            'active_year': active_year.year,
+            'active_count': 0,
+            'deactivated_count': 0,
+            'total_count': 0,
+            'accounts': [],
+        }), 200
+
+    # Preload unlinked active-year residents for instant relink suggestions
+    linked_active_res_ids = {
+        rid for (rid,) in db.session.query(ResidentAccount.resident_id).all()
+    }
+    active_residents = (
+        db.session.query(Resident, Family, Barangay)
+        .join(Family, Family.id == Resident.family_id)
+        .join(Barangay, Barangay.id == Family.barangay_id)
+        .filter(Family.roster_year_id == active_year.id)
+        .all()
+    )
+    active_by_name = defaultdict(list)
+    for act_res, act_fam, act_brgy in active_residents:
+        if act_res.id in linked_active_res_ids:
+            continue
+        candidate = {
+            'resident_id': act_res.id,
+            'full_name': act_res.get_full_name(),
+            'family_code': act_fam.family_code,
+            'head_name': act_fam.head_name,
+            'barangay_name': act_brgy.name,
+        }
+        full_key = _normalize_text(act_res.get_full_name())
+        short_key = _normalize_text(f"{act_res.first_name} {act_res.last_name}")
+        if full_key:
+            active_by_name[full_key].append(candidate)
+        if short_key and short_key != full_key:
+            active_by_name[short_key].append(candidate)
+
+    accounts_payload = []
+    active_count = 0
+    deactivated_count = 0
+    for acct, res, fam, brgy, ry in rows:
+        if acct.is_active:
+            active_count += 1
+        else:
+            deactivated_count += 1
+
+        full_key = _normalize_text(res.get_full_name())
+        short_key = _normalize_text(f"{res.first_name} {res.last_name}")
+        seen_ids = set()
+        matches = []
+        for cand in active_by_name.get(full_key, []) + active_by_name.get(short_key, []):
+            if cand['resident_id'] not in seen_ids:
+                seen_ids.add(cand['resident_id'])
+                matches.append(cand)
+            if len(matches) >= 5:
+                break
+
+        accounts_payload.append({
+            'id': acct.id,
+            'email': acct.email,
+            'display_name': acct.display_name,
+            'is_active': bool(acct.is_active),
+            'last_login_at': to_utc_iso(acct.last_login_at),
+            'resident_id': res.id,
+            'resident_name': res.get_full_name(),
+            'family_id': fam.id,
+            'family_code': fam.family_code,
+            'head_name': fam.head_name,
+            'barangay_id': brgy.id,
+            'barangay_name': brgy.name,
+            'roster_year': ry.year,
+            'active_matches': matches,
+        })
+
+    return jsonify({
+        'active_year': active_year.year,
+        'active_count': active_count,
+        'deactivated_count': deactivated_count,
+        'total_count': len(accounts_payload),
+        'accounts': accounts_payload,
+    }), 200
+
+
+@families_bp.route('/api/roster-years/archived-accounts/deactivate', methods=['POST'])
+@jwt_required()
+@role_required('admin')
+def deactivate_archived_year_resident_accounts():
+    """Soft-deactivate ResidentAccounts still linked to an archived roster year."""
+    active_year = get_or_create_active_year()
+    if not active_year:
+        return jsonify({'error': 'No active census year configured.'}), 400
+
+    payload = request.get_json(silent=True) or {}
+    deactivate_all = bool(payload.get('deactivate_all'))
+    raw_ids = payload.get('account_ids')
+
+    query = (
+        ResidentAccount.query
+        .join(Resident, Resident.id == ResidentAccount.resident_id)
+        .join(Family, Family.id == Resident.family_id)
+        .filter(
+            Family.roster_year_id != active_year.id,
+            ResidentAccount.is_active.is_(True),
+        )
+    )
+
+    if not deactivate_all:
+        if not isinstance(raw_ids, list) or len(raw_ids) == 0:
+            return jsonify({'error': 'Provide account_ids or set deactivate_all to true.'}), 400
+        try:
+            id_list = [int(aid) for aid in raw_ids]
+        except (TypeError, ValueError):
+            return jsonify({'error': 'Invalid account_ids list.'}), 400
+        query = query.filter(ResidentAccount.id.in_(id_list))
+
+    targets = query.all()
+    for acct in targets:
+        acct.is_active = False
+
+    if targets:
+        db.session.add(SystemLog(
+            user_id=_parse_uploader_id(get_jwt_identity()),
+            action=(
+                f"Deactivated {len(targets)} archived-year resident account(s) "
+                f"not listed in Census Year {active_year.year}"
+            )[:255],
+        ))
+        db.session.commit()
+
+    return jsonify({
+        'message': (
+            f"Deactivated {len(targets)} previous-year resident account(s)."
+            if targets
+            else "No active previous-year resident accounts needed deactivation."
+        ),
+        'deactivated_count': len(targets),
+        'active_year': active_year.year,
+    }), 200
+
+
+@families_bp.route('/api/roster-years/archived-accounts/<int:account_id>/relink', methods=['POST'])
+@jwt_required()
+@role_required('admin')
+def relink_archived_year_resident_account(account_id):
+    """Relink a previous-year ResidentAccount to an unlinked Resident in the active roster year."""
+    active_year = get_or_create_active_year()
+    if not active_year:
+        return jsonify({'error': 'No active census year configured.'}), 400
+
+    acct = db.session.get(ResidentAccount, account_id)
+    if not acct:
+        return jsonify({'error': 'Resident account not found.'}), 404
+
+    payload = request.get_json(silent=True) or {}
+    try:
+        target_resident_id = int(payload.get('resident_id'))
+    except (TypeError, ValueError):
+        return jsonify({'error': 'A valid active-year resident_id is required.'}), 400
+
+    reactivate = payload.get('reactivate', True)
+    reactivate = bool(reactivate) if not isinstance(reactivate, str) else reactivate.strip().lower() not in ('0', 'false', 'no', 'off')
+
+    target_res = db.session.get(Resident, target_resident_id)
+    if not target_res or not target_res.family or target_res.family.roster_year_id != active_year.id:
+        return jsonify({
+            'error': f'Selected resident does not belong to the active Census Year {active_year.year}.'
+        }), 400
+
+    conflict = ResidentAccount.query.filter(
+        ResidentAccount.resident_id == target_res.id,
+        ResidentAccount.id != acct.id,
+    ).first()
+    if conflict:
+        return jsonify({'error': 'That active-year resident is already linked to another account.'}), 409
+
+    acct.resident_id = target_res.id
+    if reactivate:
+        acct.is_active = True
+
+    db.session.add(SystemLog(
+        user_id=_parse_uploader_id(get_jwt_identity()),
+        action=(
+            f"Relinked resident account {acct.email} to '{target_res.get_full_name()}' "
+            f"in Census Year {active_year.year}"
+        )[:255],
+    ))
+    db.session.commit()
+
+    return jsonify({
+        'message': f"Relinked {acct.email} to {target_res.get_full_name()} ({active_year.year}).",
+        'account_id': acct.id,
+        'resident_id': target_res.id,
+        'is_active': bool(acct.is_active),
+        'active_year': active_year.year,
+    }), 200
+
 

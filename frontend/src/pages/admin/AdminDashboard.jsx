@@ -60,7 +60,7 @@ function AdminDashboard() {
   // Protect Admin Dashboard: Redirect non-admins to their dashboard with short message
   useEffect(() => {
     if (user && user.role !== "admin") {
-      navigate("/lgu", { replace: true, state: { flashMessage: "Admins only" } });
+      navigate("/lgu?tab=centers", { replace: true, state: { flashMessage: "Admins only" } });
     }
   }, [user, navigate]);
 

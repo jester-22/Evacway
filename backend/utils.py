@@ -8,7 +8,7 @@ from flask_jwt_extended import (
     get_jwt,
 )
 from flask_jwt_extended.exceptions import JWTExtendedException
-from models import User, ResidentAccount, Resident, db
+from models import User, ResidentAccount, Resident, RosterYear, db
 
 
 # Staff roles that use the users table
@@ -16,6 +16,40 @@ STAFF_ROLES = {'admin', 'lgu_personnel'}
 
 # Resident role uses the resident_accounts table
 RESIDENT_ROLE = 'resident'
+
+
+def get_active_roster_year():
+    """Return the active RosterYear row, or None if roster_years is unseeded/absent."""
+    try:
+        return (
+            RosterYear.query.filter_by(is_active=True)
+            .order_by(RosterYear.year.desc())
+            .first()
+        )
+    except Exception:
+        return None
+
+
+def is_resident_in_active_roster_year(resident):
+    """Return (is_in_active_year, active_year_row) for a Resident record.
+
+    When no active RosterYear exists in the database (e.g., minimal unseeded fixtures),
+    returns (True, None) so legacy/minimal environments stay compatible.
+    """
+    active_year = get_active_roster_year()
+    if active_year is None:
+        return True, None
+    if resident is None or resident.family is None:
+        return False, active_year
+    return resident.family.roster_year_id == active_year.id, active_year
+
+
+def archived_roster_year_message(active_year):
+    year_label = str(active_year.year) if active_year else 'current'
+    return (
+        f"Your account is linked to a previous year's roster and is not listed in the {year_label} barangay roster. "
+        "Please contact your barangay office or LGU administrator to update or relink your account."
+    )
 
 
 def get_optional_caller():
@@ -35,6 +69,9 @@ def get_optional_caller():
             resident = db.session.get(Resident, account.resident_id)
             if not resident:
                 return None
+            in_active_year, _ = is_resident_in_active_roster_year(resident)
+            if not in_active_year:
+                return None
             return {
                 'role': RESIDENT_ROLE,
                 'resident_id': resident.id,
@@ -53,7 +90,7 @@ def get_optional_caller():
             or bool(user.totp_enabled)
             or (
                 user.role == 'lgu_personnel'
-                and current_app.config.get('LGU_TOTP_REQUIRED', False)
+                and current_app.config.get('LGU_TOTP_REQUIRED', True)
             )
         ):
             if (
@@ -154,14 +191,17 @@ def role_required(*allowed_roles):
                     or bool(user.totp_enabled)
                     or (
                         user.role == "lgu_personnel"
-                        and current_app.config.get("LGU_TOTP_REQUIRED", False)
+                        and current_app.config.get("LGU_TOTP_REQUIRED", True)
                     )
                 ):
                     if (
                         claims.get("mfa_verified") is not True
                         or claims.get("mfa_version") != int(user.mfa_version or 0)
                     ):
-                        return jsonify({"error": "You don't have permission to do this"}), 403
+                        return jsonify({
+                            "error": "Two-factor verification is required. Please sign in again.",
+                            "code": "mfa_reauth_required",
+                        }), 403
 
             elif account_type == "resident_account" and is_resident_route:
                 # Load account from resident_accounts table by id
@@ -172,6 +212,16 @@ def role_required(*allowed_roles):
                 # Resident role is implicit from account type, not from token claim
                 if RESIDENT_ROLE not in allowed_roles:
                     return jsonify({"error": "You don't have permission to do this"}), 403
+
+                resident = db.session.get(Resident, account.resident_id)
+                in_active_year, active_year = is_resident_in_active_roster_year(resident)
+                if not in_active_year:
+                    return jsonify({
+                        "error": archived_roster_year_message(active_year),
+                        "code": "resident_roster_year_archived",
+                        "status": "archived_roster_year",
+                        "active_year": active_year.year if active_year else None,
+                    }), 403
             else:
                 return jsonify({"error": "You don't have permission to do this"}), 403
 

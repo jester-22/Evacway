@@ -180,7 +180,15 @@ class FindCenterRouteTests(unittest.TestCase):
         )
         self.resident_headers = {'Authorization': f'Bearer {self.token_a}'}
         self.lgu_headers = {
-            'Authorization': 'Bearer ' + create_access_token(identity='1')
+            'Authorization': 'Bearer ' + create_access_token(
+                identity='1',
+                additional_claims={
+                    'role': 'lgu_personnel',
+                    'account_type': 'user',
+                    'mfa_verified': True,
+                    'mfa_version': 0,
+                },
+            )
         }
         self.admin_headers = {
             'Authorization': 'Bearer ' + create_access_token(

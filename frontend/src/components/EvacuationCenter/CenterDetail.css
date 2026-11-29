@@ -3108,20 +3108,66 @@
 .ec-household-unassign-btn:focus-visible { outline: 2px solid #dc2626; outline-offset: 2px; }
 
 @media (max-width: 768px) {
-  .ec-detail { padding: 20px 16px 32px; gap: 18px; }
+  .ec-detail { padding: 16px 14px 32px; gap: 16px; }
   .ec-detail > .ui-breadcrumb,
-  .ec-detail > .ec-breadcrumb { margin: -20px -16px 0; padding: 12px 16px; }
-  .ec-underline-tabs { top: 43px; }
-  .ec-room-detail-page { padding: 20px 16px 32px; gap: 18px; }
-  .ec-room-detail-page > .ui-breadcrumb { margin: -20px -16px 0; padding: 12px 16px; }
-  .ec-room-title { font-size: 24px; }
+  .ec-detail > .ec-breadcrumb { margin: -16px -14px 0; padding: 10px 14px; }
+  .ec-breadcrumb {
+    display: flex;
+    flex-wrap: nowrap;
+    overflow: hidden;
+    white-space: nowrap;
+    gap: 5px;
+    font-size: 12px;
+  }
+  .ec-breadcrumb-link {
+    font-size: 12px;
+    min-width: 0;
+    flex: 0 1 auto;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  .ec-breadcrumb-link span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .ec-breadcrumb-current {
+    font-size: 12px;
+    flex: 0 0 auto;
+    max-width: 48%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .ec-underline-tabs { top: 38px; gap: 18px; }
+  .ec-underline-tab { padding: 10px 0; font-size: 13px; }
+  .ec-underline-tab-label { font-size: 13px; }
+  .ec-room-detail-page { padding: 16px 14px 32px; gap: 16px; }
+  .ec-room-detail-page > .ui-breadcrumb { margin: -16px -14px 0; padding: 10px 14px; }
+  .ec-room-title { font-size: 22px; }
   .ec-room-stats-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
-  .ec-room-header-actions { width: 100%; justify-content: flex-end; }
-  .ec-room-header-actions > button { flex: 1; }
+  .ec-room-header-actions { width: 100%; justify-content: flex-end; gap: 8px; }
+  .ec-room-header-actions > button { flex: 1 1 0; height: 36px; padding: 0 10px; font-size: 12.5px; }
   .ec-room-families-panel,
   .ec-room-capacity-panel { flex: 1 1 100%; }
   .ec-room-family-row { padding: 14px 16px; }
   .ec-room-panel-header { padding: 16px; }
+  .ec-household-modal-backdrop { padding: 0; align-items: flex-end; }
+  .ec-household-members-modal {
+    width: 100%;
+    max-width: 100%;
+    max-height: 90dvh;
+    border-radius: 18px 18px 0 0;
+    border-left: none;
+    border-right: none;
+    border-bottom: none;
+  }
+  .ec-household-members-footer {
+    padding: 12px 16px max(12px, env(safe-area-inset-bottom));
+    flex-wrap: wrap;
+    gap: 10px;
+  }
 }
 
 @media (max-width: 420px) {
@@ -3354,10 +3400,38 @@
   .ec-room-tile-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 700px) {
-  .ec-structure-summary-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .ec-structure-card { padding: 14px 12px; }
+  .ec-structure-header { margin-bottom: 14px; padding-bottom: 10px; gap: 8px; }
+  .ec-structure-title { font-size: 16px; }
+  .ec-structure-actions .ec-btn-primary,
+  .ec-structure-actions .ec-btn-secondary { height: 34px; padding: 0 11px; font-size: 12.5px; }
+  .ec-structure-summary-strip {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+    margin-bottom: 14px;
+  }
+  .ec-ss-tile {
+    padding: 9px 6px;
+    gap: 3px;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    border-radius: 10px;
+    min-width: 0;
+  }
+  .ec-ss-value { order: 1; font-size: 18px; line-height: 1.1; }
+  .ec-ss-label {
+    order: 2;
+    font-size: 9.5px;
+    line-height: 1.2;
+    letter-spacing: 0.02em;
+    text-align: center;
+    overflow-wrap: break-word;
+  }
+  .ec-ss-hint { order: 3; font-size: 10px; }
   .ec-structure-toolbar-sticky { position: static; }
-  .ec-structure-toolbar { align-items: stretch; flex-direction: column; }
-  .ec-toolbar-left { align-items: stretch; flex-direction: column; }
+  .ec-structure-toolbar { align-items: stretch; flex-direction: column; gap: 10px; margin-bottom: 14px; }
+  .ec-toolbar-left { align-items: stretch; flex-direction: column; gap: 8px; }
   .ec-toolbar-left > * { width: 100%; }
   .ec-status-filter-group { overflow-x: auto; max-width: 100%; }
   .ec-building-cards { grid-template-columns: 1fr; }
@@ -3373,8 +3447,12 @@
 @media (max-width: 480px) {
   .ec-detail { padding: 14px 12px 28px; gap: 14px; }
   .ec-detail > .ui-breadcrumb,
-  .ec-detail > .ec-breadcrumb { margin: -14px -12px 0; padding: 10px 12px; }
+  .ec-detail > .ec-breadcrumb { margin: -14px -12px 0; padding: 9px 12px; }
+  .ec-underline-tabs { top: 36px; }
   .ec-room-detail-page { padding: 14px 12px 28px; gap: 14px; }
-  .ec-room-detail-page > .ui-breadcrumb { margin: -14px -12px 0; padding: 10px 12px; }
-  .ec-structure-summary-strip { grid-template-columns: 1fr; }
+  .ec-room-detail-page > .ui-breadcrumb { margin: -14px -12px 0; padding: 9px 12px; }
+  .ec-structure-summary-strip { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; }
+  .ec-ss-tile { padding: 8px 4px; }
+  .ec-ss-value { font-size: 17px; }
+  .ec-ss-label { font-size: 9px; }
 }

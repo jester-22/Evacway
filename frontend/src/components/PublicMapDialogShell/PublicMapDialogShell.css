@@ -168,6 +168,14 @@ dialog.public-map-dialog-panel::backdrop {
     min-height: max(44px, var(--public-map-touch-min, 0px));
   }
 
+  .public-map-dialog-panel :is(.ew-login-signup-link, .ew-forgot-link, .ew-eye-toggle, .ew-privacy-consent-label a) {
+    min-height: auto;
+  }
+
+  .public-map-dialog-panel :is(.mc-close, .rescue-close, .hzm-close, .bldg-modal-close-btn, .center-card-close-btn, .ew-icon-btn, .ew-login-close-btn) {
+    min-height: 36px;
+  }
+
   dialog.public-map-dialog-panel[open] .ew-login {
     max-height: calc(85dvh - 24px);
   }

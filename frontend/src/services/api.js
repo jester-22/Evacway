@@ -46,7 +46,14 @@ async function request(path, options = {}) {
     const isAuthFlowPath =
       normalizedPath.startsWith("/api/auth/") ||
       (normalizedPath.startsWith("/api/users/me/mfa/") && !data.msg);
-    if (res.status === 401 && token && !isAuthFlowPath) {
+    if (
+      token &&
+      !isAuthFlowPath &&
+      (res.status === 401 ||
+        (res.status === 403 &&
+          (data.code === "mfa_reauth_required" ||
+            data.code === "resident_roster_year_archived")))
+    ) {
       window.dispatchEvent(new CustomEvent("evacway:auth-expired"));
     }
     const err = new Error(
@@ -910,6 +917,21 @@ export const api = {
     request(`/api/roster-years/${sourceYear}/carry-over`, {
       method: "POST",
       body: JSON.stringify(payload),
+    }),
+
+  getArchivedYearResidentAccounts: () =>
+    request("/api/roster-years/archived-accounts"),
+
+  deactivateArchivedYearResidentAccounts: (payload = {}) =>
+    request("/api/roster-years/archived-accounts/deactivate", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  relinkArchivedYearResidentAccount: (accountId, residentId, reactivate = true) =>
+    request(`/api/roster-years/archived-accounts/${accountId}/relink`, {
+      method: "POST",
+      body: JSON.stringify({ resident_id: residentId, reactivate }),
     }),
 
   // -------------------------------------------------------

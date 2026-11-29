@@ -18,6 +18,7 @@ import {
   faDrawPolygon,
   faChevronLeft,
   faChevronRight,
+  faChevronDown,
   faCheck,
 } from "@fortawesome/free-solid-svg-icons";
 import { api } from "../../services/api";
@@ -107,6 +108,26 @@ function getStructureOption(value, fallbackCode = "") {
 
 export default function ShelterMetadataTab({ onNotify }) {
   const [activeTab, setActiveTab] = useState("center_types");
+  const [mobileTabMenuOpen, setMobileTabMenuOpen] = useState(false);
+  const mobileTabMenuRef = useRef(null);
+
+  useEffect(() => {
+    if (!mobileTabMenuOpen) return undefined;
+    function handleOutside(e) {
+      if (mobileTabMenuRef.current && !mobileTabMenuRef.current.contains(e.target)) {
+        setMobileTabMenuOpen(false);
+      }
+    }
+    function handleKey(e) {
+      if (e.key === "Escape") setMobileTabMenuOpen(false);
+    }
+    document.addEventListener("mousedown", handleOutside);
+    document.addEventListener("keydown", handleKey);
+    return () => {
+      document.removeEventListener("mousedown", handleOutside);
+      document.removeEventListener("keydown", handleKey);
+    };
+  }, [mobileTabMenuOpen]);
   const [data, setData] = useState({
     center_types: [],
     building_materials: [],
@@ -566,6 +587,54 @@ export default function ShelterMetadataTab({ onNotify }) {
                   </button>
                 );
               })}
+            </div>
+
+            <div className="dm-mobile-tab-picker" ref={mobileTabMenuRef}>
+              <button
+                type="button"
+                className={`dm-mobile-tab-trigger ${mobileTabMenuOpen ? "is-open" : ""}`}
+                aria-expanded={mobileTabMenuOpen}
+                aria-haspopup="listbox"
+                onClick={() => setMobileTabMenuOpen((prev) => !prev)}
+              >
+                <span className="dm-mobile-tab-trigger-main">
+                  <FontAwesomeIcon icon={tableConfig.icon} className="dm-mobile-tab-trigger-icon" />
+                  <span className="dm-mobile-tab-trigger-label">{tableConfig.title}</span>
+                  <span className="dm-meta-subtab-badge is-mobile-pill">
+                    {(data[activeTab] || []).length}
+                  </span>
+                </span>
+                <FontAwesomeIcon icon={faChevronDown} className="dm-mobile-tab-trigger-chevron" />
+              </button>
+
+              {mobileTabMenuOpen && (
+                <div className="dm-mobile-tab-menu" role="listbox" aria-label="Shelter option categories">
+                  {Object.values(TABLES).map((tbl) => {
+                    const isActive = activeTab === tbl.key;
+                    const count = (data[tbl.key] || []).length;
+                    return (
+                      <button
+                        key={tbl.key}
+                        type="button"
+                        role="option"
+                        aria-selected={isActive}
+                        className={`dm-mobile-tab-option ${isActive ? "is-active" : ""}`}
+                        onClick={() => {
+                          handleTabSelect(tbl.key);
+                          setMobileTabMenuOpen(false);
+                        }}
+                      >
+                        <span className="dm-mobile-tab-option-main">
+                          <FontAwesomeIcon icon={tbl.icon} className="dm-mobile-tab-option-icon" />
+                          <span>{tbl.title}</span>
+                          <span className="dm-meta-subtab-badge">{count}</span>
+                        </span>
+                        {isActive && <FontAwesomeIcon icon={faCheck} className="dm-mobile-tab-option-check" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             <button

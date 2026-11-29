@@ -23,7 +23,10 @@ from models import (
     User,
     db,
 )
+from routes.auth import auth_bp
 from routes.families import families_bp
+from routes.residents import residents_bp
+from werkzeug.security import generate_password_hash
 
 
 class RosterCarryOverTests(unittest.TestCase):
@@ -37,8 +40,10 @@ class RosterCarryOverTests(unittest.TestCase):
         )
         db.init_app(self.app)
         JWTManager(self.app)
+        self.app.register_blueprint(auth_bp)
         self.app.register_blueprint(families_bp)
         self.app.register_blueprint(barangays_bp)
+        self.app.register_blueprint(residents_bp)
 
         with self.app.app_context():
             raw_conn = db.engine.raw_connection()
@@ -335,6 +340,106 @@ class RosterCarryOverTests(unittest.TestCase):
             self.assertEqual(preview["skipped_households"], 1)  # FAM-002 already in 2026
             self.assertEqual(preview["returning_changed_households"], 1)  # FAM-001
             self.assertEqual(preview["brand_new_households"], 1)  # FAM-999
+
+    def test_archived_year_resident_account_guard_deactivate_and_relink(self):
+        from models import ResidentLookupLog
+
+        with self.app.app_context():
+            ResidentLookupLog.__table__.create(bind=db.engine, checkfirst=True)
+            acct = ResidentAccount.query.filter_by(email="juan@example.com").first()
+            acct.password_hash = generate_password_hash("ResidentPass123!")
+            db.session.commit()
+            acct_id = acct.id
+            old_res_id = acct.resident_id
+            stale_resident_token = create_access_token(
+                identity=str(acct_id),
+                additional_claims={
+                    "role": "resident",
+                    "name": "Juan Dela Cruz",
+                    "account_type": "resident_account",
+                    "resident_id": old_res_id,
+                },
+            )
+
+        admin_headers = {"Authorization": f"Bearer {self.token}"}
+        res_headers = {"Authorization": f"Bearer {stale_resident_token}"}
+
+        # 1. Resident still linked to archived 2025 roster cannot log in
+        login_res = self.client.post(
+            "/api/auth/resident-login",
+            json={"email": "juan@example.com", "password": "ResidentPass123!"},
+        )
+        self.assertEqual(login_res.status_code, 403, login_res.get_json())
+        self.assertEqual(login_res.get_json()["code"], "resident_roster_year_archived")
+
+        # 2. Pre-existing resident JWT cannot view stale 2025 evacuation assignment or profile
+        my_center_res = self.client.get("/api/residents/my-center", headers=res_headers)
+        self.assertEqual(my_center_res.status_code, 401)
+        profile_res = self.client.get("/api/residents/me/profile", headers=res_headers)
+        self.assertEqual(profile_res.status_code, 403)
+        self.assertEqual(profile_res.get_json()["code"], "resident_roster_year_archived")
+
+        # 3. Create an active-year 2026 family containing Juan Dela Cruz (e.g. different code/barangay)
+        with self.app.app_context():
+            fam_2026 = Family(
+                roster_year_id=self.ry_2026_id,
+                barangay_id=1,
+                family_code="FAM-2026-NEW",
+                head_name="Juan Dela Cruz",
+                member_count=1,
+            )
+            db.session.add(fam_2026)
+            db.session.flush()
+            new_juan = Resident(
+                family_id=fam_2026.id,
+                first_name="Juan",
+                last_name="Dela Cruz",
+                is_head_of_family=True,
+            )
+            db.session.add(new_juan)
+            db.session.commit()
+            new_juan_id = new_juan.id
+
+        # 4. Admin archived-accounts endpoint lists Juan and suggests his 2026 resident match
+        with patch("routes.families.get_or_create_active_year", side_effect=lambda: RosterYear.query.filter_by(year=2026).first()):
+            list_res = self.client.get("/api/roster-years/archived-accounts", headers=admin_headers)
+            self.assertEqual(list_res.status_code, 200, list_res.get_json())
+            listed = list_res.get_json()
+            self.assertEqual(listed["active_year"], 2026)
+            self.assertEqual(listed["active_count"], 1)
+            self.assertEqual(listed["accounts"][0]["email"], "juan@example.com")
+            self.assertEqual(listed["accounts"][0]["active_matches"][0]["resident_id"], new_juan_id)
+
+            # 5. Admin deactivates all uncarried archived accounts (preserves old Resident & Assignment)
+            deact_res = self.client.post(
+                "/api/roster-years/archived-accounts/deactivate",
+                headers=admin_headers,
+                json={"deactivate_all": True},
+            )
+            self.assertEqual(deact_res.status_code, 200, deact_res.get_json())
+            self.assertEqual(deact_res.get_json()["deactivated_count"], 1)
+
+            with self.app.app_context():
+                acct = db.session.get(ResidentAccount, acct_id)
+                self.assertFalse(acct.is_active)
+                self.assertIsNotNone(db.session.get(Resident, old_res_id))
+                self.assertEqual(EvacuationAssignment.query.filter_by(resident_id=old_res_id).count(), 1)
+
+            # 6. Admin relinks & reactivates the account to the active 2026 resident
+            relink_res = self.client.post(
+                f"/api/roster-years/archived-accounts/{acct_id}/relink",
+                headers=admin_headers,
+                json={"resident_id": new_juan_id, "reactivate": True},
+            )
+            self.assertEqual(relink_res.status_code, 200, relink_res.get_json())
+
+        # 7. Resident can now sign in cleanly against the active 2026 roster
+        login_ok = self.client.post(
+            "/api/auth/resident-login",
+            json={"email": "juan@example.com", "password": "ResidentPass123!"},
+        )
+        self.assertEqual(login_ok.status_code, 200, login_ok.get_json())
+        self.assertEqual(login_ok.get_json()["user"]["resident_id"], new_juan_id)
 
 
 if __name__ == "__main__":

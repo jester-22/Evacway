@@ -183,6 +183,9 @@ function App() {
                 </ProtectedRoute>
               }
             />
+
+            {/* Fallback for unknown URLs — routes through GuestOnlyRoute to each role's home */}
+            <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         </ErrorBoundary>
       </AuthProvider>

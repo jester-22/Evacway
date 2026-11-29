@@ -94,6 +94,10 @@
   flex: 0 0 auto;
 }
 
+.dashboard-action-label-short {
+  display: none;
+}
+
 @keyframes dashboard-spin-kf {
   from {
     transform: rotate(0deg);
@@ -1233,15 +1237,49 @@
 
   .dashboard-header {
     align-items: stretch;
+    gap: 12px;
+  }
+
+  .dashboard-header-copy {
+    flex: 1 1 100%;
+    gap: 6px;
+  }
+
+  .dashboard-label-chip {
+    font-size: 10.5px;
+    padding: 3px 9px;
+    gap: 5px;
+    letter-spacing: 0.04em;
   }
 
   .dashboard-header-actions {
     width: 100%;
     justify-content: flex-start;
+    flex-wrap: nowrap;
+    gap: 6px;
+  }
+
+  .dashboard-sync-btn {
+    width: 36px;
+    height: 36px;
+    flex: 0 0 36px;
   }
 
   .dashboard-action-btn {
-    flex: 1 1 auto;
+    flex: 1 1 0;
+    min-width: 0;
+    height: 36px;
+    padding: 0 10px;
+    font-size: 12.5px;
+    gap: 5px;
+  }
+
+  .dashboard-action-label-full {
+    display: none;
+  }
+
+  .dashboard-action-label-short {
+    display: inline;
   }
 
   .dashboard-surface-card {
@@ -1319,12 +1357,16 @@
   }
 
   .dashboard-header-actions {
-    gap: 8px;
+    gap: 6px;
   }
 
   .dashboard-action-btn {
-    flex: 1 1 calc(100% - 48px);
+    flex: 1 1 0;
     min-width: 0;
+    height: 36px;
+    padding: 0 8px;
+    font-size: 12px;
+    gap: 4px;
   }
 
   .dashboard-surface-card {

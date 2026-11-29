@@ -6889,11 +6889,54 @@ label.bm-form-field > textarea:focus {
 
 @media (max-width: 767px) {
   .barangay-page.bm-detail-page {
-    padding: 20px 16px 32px;
+    padding: 16px 14px 32px;
+  }
+
+  .bm-detail-breadcrumb,
+  .bm-breadcrumb,
+  .bm-hero-breadcrumb {
+    display: flex;
+    flex-wrap: nowrap;
+    overflow: hidden;
+    white-space: nowrap;
+    gap: 5px;
+    font-size: 12px;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .bm-detail-breadcrumb-link,
+  .bm-breadcrumb-link,
+  .bm-hero-breadcrumb-link {
+    font-size: 12px;
+    min-width: 0;
+    flex: 0 1 auto;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+
+  .bm-detail-breadcrumb-link span,
+  .bm-breadcrumb-link span,
+  .bm-hero-breadcrumb-link span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .bm-detail-breadcrumb-current,
+  .bm-breadcrumb-current,
+  .bm-hero-breadcrumb-current {
+    font-size: 12px;
+    flex: 0 0 auto;
+    max-width: 48%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .bm-detail-title {
-    font-size: 24px;
+    font-size: 22px;
   }
 
   .bm-detail-header-actions {

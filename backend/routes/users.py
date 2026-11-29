@@ -104,7 +104,7 @@ def get_my_profile():
 @users_bp.route('/api/users/me', methods=['PATCH'])
 @role_required('admin', 'lgu_personnel')
 def update_my_profile():
-    from routes.auth import _is_deliverable_email, _staff_profile_payload
+    from routes.auth import _is_deliverable_email, _staff_profile_payload, _staff_totp_required
     user = current_user()
     data = request.get_json(silent=True) or {}
     name = str(data.get('name') or '').strip()
@@ -127,7 +127,7 @@ def update_my_profile():
         return jsonify({'error': 'Contact number must be 20 characters or fewer'}), 400
 
     next_recovery = recovery_email if recovery_email_provided else user.recovery_email
-    has_active_mfa = bool(user.totp_enabled) or user.role == 'admin'
+    has_active_mfa = _staff_totp_required(user)
     if has_active_mfa and not _is_deliverable_email(email) and not _is_deliverable_email(next_recovery):
         return jsonify({
             'error': 'Accounts with two-factor authentication enabled must keep a valid deliverable email address.'

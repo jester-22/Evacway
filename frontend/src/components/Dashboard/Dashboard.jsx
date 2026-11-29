@@ -14,7 +14,6 @@ import {
   Loader2,
   MapPin,
   RefreshCw,
-  Search,
   UserCheck,
   X,
 } from "lucide-react";
@@ -896,7 +895,6 @@ function Dashboard() {
 
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [barangayMetric, setBarangayMetric] = useState("households");
-  const [barangaySearch, setBarangaySearch] = useState("");
   const [activeBarangayPopover, setActiveBarangayPopover] = useState(null);
 
   // Month Switcher State for Incident Trends (shared across Hazard Reports & Rescue Requests)
@@ -1293,13 +1291,6 @@ function Dashboard() {
     return Math.max(...allBarangays.map((b) => b.val || 0), 1);
   }, [allBarangays]);
 
-  const visibleBarangays = useMemo(() => {
-    const query = barangaySearch.trim().toLocaleLowerCase();
-    return query
-      ? allBarangays.filter((barangay) => String(barangay.name || "").toLocaleLowerCase().includes(query))
-      : allBarangays;
-  }, [allBarangays, barangaySearch]);
-
   const isArrivalLoading = Boolean(
     (isLoading && !stats) || summaryLoading?.families || summaryLoading?.checkIn
   );
@@ -1415,8 +1406,9 @@ function Dashboard() {
                 onClick={() => handleSectionChange("checkin")}
                 className="dashboard-action-btn"
               >
-                <UserCheck size={16} aria-hidden="true" />
-                <span>Evacuee Arrival Desk</span>
+                <UserCheck size={15} aria-hidden="true" />
+                <span className="dashboard-action-label-full">Evacuee Arrival Desk</span>
+                <span className="dashboard-action-label-short">Arrival Desk</span>
               </Button>
 
               <Button
@@ -1424,7 +1416,7 @@ function Dashboard() {
                 onClick={() => handleSectionChange("map")}
                 className="dashboard-action-btn"
               >
-                <MapPin size={16} aria-hidden="true" />
+                <MapPin size={15} aria-hidden="true" />
                 <span>Map Operations</span>
               </Button>
             </div>
@@ -1661,21 +1653,6 @@ function Dashboard() {
               title="Demographics & evacuee density by barangay"
               actions={
                 <div className="dashboard-demographics-controls">
-                  <div className="dashboard-demographics-search">
-                    <label htmlFor="dashboard-barangay-search" className="sr-only">
-                      Search barangays
-                    </label>
-                    <Search size={15} className="dashboard-demographics-search__icon" aria-hidden="true" />
-                    <input
-                      id="dashboard-barangay-search"
-                      type="search"
-                      value={barangaySearch}
-                      onChange={(event) => setBarangaySearch(event.target.value)}
-                      placeholder="Search barangays..."
-                      className="dashboard-demographics-search__input"
-                    />
-                  </div>
-
                   <SegmentedControl
                     size="sm"
                     ariaLabel="Demographics metric"
@@ -1721,30 +1698,19 @@ function Dashboard() {
                   Retry sync
                 </Button>
               </div>
-            ) : visibleBarangays.length === 0 ? (
+            ) : allBarangays.length === 0 ? (
               <div className="dashboard-empty-card">
                 <span className="dashboard-empty-card__icon" aria-hidden="true">
-                  {barangaySearch.trim() ? <Search size={20} /> : <MapPin size={20} />}
+                  <MapPin size={20} />
                 </span>
                 <p className="dashboard-empty-card__title">
-                  {barangaySearch.trim()
-                    ? "No barangays match your search"
-                    : "No barangay census records yet"}
+                  No barangay census records yet
                 </p>
-                {barangaySearch.trim() && (
-                  <Button
-                    variant="secondary"
-                    onClick={() => setBarangaySearch("")}
-                    className="dashboard-empty-card__btn"
-                  >
-                    Clear search
-                  </Button>
-                )}
               </div>
             ) : (
               <div className="dashboard-demographics-scroll">
                 <div className="dashboard-demographics-grid">
-                  {visibleBarangays.map((barangay) => {
+                  {allBarangays.map((barangay) => {
                     const barWidth = Math.min(
                       100,
                       Math.max(0, Math.round((barangay.val / maxBarangayVal) * 100))

@@ -22,7 +22,7 @@ from geoalchemy2 import Geography
 from geoalchemy2.shape import to_shape, from_shape
 from shapely.geometry import mapping, Point
 from flask_jwt_extended import get_jwt_identity, jwt_required, get_jwt
-from utils import role_required
+from utils import is_resident_in_active_roster_year, role_required
 from datetime import datetime, timedelta, timezone
 from services.notifications import (
     create_staff_notifications,
@@ -499,6 +499,9 @@ def _resolve_authenticated_reporter():
         acct = db.session.get(ResidentAccount, ident_int)
         if not acct or not acct.is_active:
             return None, None, None
+        in_active_year, _ = is_resident_in_active_roster_year(acct.resident)
+        if not in_active_year:
+            return None, None, None
         display_name = (acct.resident.get_full_name() if acct.resident else None) or f"Resident #{acct.id}"
         return None, acct.id, display_name
 
@@ -512,7 +515,7 @@ def _resolve_authenticated_reporter():
         or bool(usr.totp_enabled)
         or (
             usr.role == 'lgu_personnel'
-            and current_app.config.get('LGU_TOTP_REQUIRED', False)
+            and current_app.config.get('LGU_TOTP_REQUIRED', True)
         )
     ):
         if (

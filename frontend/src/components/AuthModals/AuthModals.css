@@ -79,13 +79,14 @@
   align-items: center;
   justify-content: center;
   width: 100%;
-  min-height: 34px;
+  min-height: 36px;
 }
 
 .ew-modern-login .ew-login-heading {
   margin: 0;
   font-size: 1.35rem;
   font-weight: 700;
+  line-height: 1.2;
   color: #0f172a;
   letter-spacing: -0.02em;
   text-align: center;
@@ -300,17 +301,21 @@
 .ew-field-split-label {
   display: flex;
   justify-content: space-between;
-  align-items: baseline;
+  align-items: center;
+  gap: 8px;
 }
 
 .ew-forgot-link {
+  display: inline-flex;
+  align-items: center;
   background: transparent;
   border: none;
   color: #2563eb;
   font-size: 0.78rem;
   font-weight: 600;
+  line-height: 1.25;
   cursor: pointer;
-  padding: 0;
+  padding: 2px 0;
   transition: color 150ms ease;
 }
 
@@ -443,24 +448,35 @@
   display: flex;
   align-items: center;
   justify-content: center;
+  flex-wrap: wrap;
   gap: 6px;
   font-size: 0.875rem;
-  padding-top: 4px;
+  line-height: 1.4;
+  padding-top: 2px;
+}
+
+.ew-login-footer + .ew-login-footer {
+  padding-top: 0;
+  margin-top: -6px;
 }
 
 .ew-login-footer-text {
   color: var(--muted, #64748b);
   font-weight: 400;
+  line-height: 1.4;
 }
 
 .ew-login-signup-link {
+  display: inline-flex;
+  align-items: center;
   background: transparent;
   border: none;
-  padding: 0;
+  padding: 2px 0;
   margin: 0;
   color: var(--brand, #2563eb);
   font-size: inherit;
   font-weight: 600;
+  line-height: 1.4;
   font-family: inherit;
   cursor: pointer;
   text-decoration: none;
@@ -898,6 +914,16 @@
 
 /* Mobile responsive (768px and below): single column, 16px padding, 16px min font size, safe area */
 @media (max-width: 768px) {
+  .ew-login,
+  .ew-modern-login {
+    padding: 20px 18px 18px;
+    gap: 13px;
+  }
+
+  .ew-input-wrap input {
+    font-size: 16px;
+  }
+
   .ew-signup-dialog {
     width: calc(100vw - 24px);
     max-height: calc(100dvh - 24px);

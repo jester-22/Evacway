@@ -4289,6 +4289,9 @@ export default function AdminMap() {
         aria-label={`${centerName} details`}
         className={`admin-map-detail-panel ${isMobile ? "is-mobile" : ""}`}
       >
+        <div className="admin-map-detail-sheet-handle" aria-hidden="true">
+          <span />
+        </div>
         {/* Fixed Top Section: Header, 3 Stat Boxes, Action Row */}
         <div
           className={`admin-map-detail-top ${centerPanelScrolled ? "is-scrolled" : ""}`}

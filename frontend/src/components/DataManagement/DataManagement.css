@@ -94,6 +94,154 @@
   box-shadow: var(--shadow-xs);
 }
 
+/* Mobile Tab Selector Button (hidden on desktop, replaces overflowing tab bars on mobile) */
+.dm-mobile-tab-picker {
+  display: none;
+  position: relative;
+  width: 100%;
+}
+
+.dm-mobile-tab-trigger {
+  width: 100%;
+  min-height: 42px;
+  padding: 0 14px;
+  border-radius: 10px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #0f172a;
+  font-family: inherit;
+  font-size: 13.5px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  cursor: pointer;
+  box-shadow: var(--shadow-xs);
+  box-sizing: border-box;
+  transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
+}
+
+.dm-mobile-tab-trigger:hover,
+.dm-mobile-tab-trigger.is-open {
+  border-color: var(--brand, #2563eb);
+  box-shadow: var(--shadow-focus);
+}
+
+.dm-mobile-tab-trigger-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.dm-mobile-tab-trigger-icon {
+  color: var(--brand, #2563eb);
+  font-size: 14px;
+  flex-shrink: 0;
+}
+
+.dm-mobile-tab-trigger-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dm-mobile-tab-trigger-chevron {
+  font-size: 12px;
+  color: #64748b;
+  flex-shrink: 0;
+  transition: transform 160ms ease;
+}
+
+.dm-mobile-tab-trigger.is-open .dm-mobile-tab-trigger-chevron {
+  transform: rotate(180deg);
+  color: var(--brand, #2563eb);
+}
+
+.dm-mobile-tab-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  z-index: 60;
+  padding: 6px;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 12px;
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  box-sizing: border-box;
+}
+
+.dm-mobile-tab-option {
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 12px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: #334155;
+  font-family: inherit;
+  font-size: 13.5px;
+  font-weight: 500;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.dm-mobile-tab-option:hover {
+  background: #f8fafc;
+  color: #0f172a;
+}
+
+.dm-mobile-tab-option.is-active {
+  background: #eff6ff;
+  color: #1d4ed8;
+  font-weight: 600;
+}
+
+.dm-mobile-tab-option-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.dm-mobile-tab-option-icon {
+  width: 15px;
+  color: #64748b;
+  flex-shrink: 0;
+}
+
+.dm-mobile-tab-option.is-active .dm-mobile-tab-option-icon {
+  color: #2563eb;
+}
+
+.dm-mobile-tab-option-check {
+  color: #2563eb;
+  font-size: 13px;
+  flex-shrink: 0;
+}
+
+.dm-meta-subtab-badge.is-mobile-pill {
+  background: #eff6ff;
+  color: #2563eb;
+}
+
+.dm-import-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
 /* Alerts */
 .dm-alert {
   display: flex;
@@ -1527,8 +1675,7 @@
     flex: 0 0 auto;
     white-space: nowrap;
     justify-content: center;
-    padding: 10px 14px;
-    min-height: 44px;
+    padding: 9px 14px;
     font-size: 13px;
   }
 
@@ -2403,6 +2550,60 @@
 }
 
 @media (max-width: 768px) {
+  .dm-subtabs {
+    display: none;
+  }
+
+  .dm-mobile-tab-picker {
+    display: block;
+  }
+
+  .dm-import-actions {
+    width: 100%;
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+
+  .dm-import-actions .dm-template-btn {
+    width: 100%;
+    min-height: 40px;
+    justify-content: center;
+    box-sizing: border-box;
+  }
+
+  .dm-modal-overlay {
+    padding: 0;
+    align-items: flex-end;
+  }
+
+  .dm-modal-card {
+    max-width: 100%;
+    width: 100%;
+    max-height: 92dvh;
+    border-radius: 18px 18px 0 0;
+    border-left: none;
+    border-right: none;
+    border-bottom: none;
+  }
+
+  .dm-modal-body {
+    overflow-y: auto;
+    min-height: 0;
+    flex: 1 1 auto;
+    padding: 16px;
+  }
+
+  .dm-modal-footer {
+    padding: 12px 16px max(12px, env(safe-area-inset-bottom));
+    flex-wrap: wrap;
+  }
+
+  .dm-modal-footer > button {
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+
   .dm-meta-table-card {
     height: auto;
     min-height: 0;
@@ -2420,14 +2621,11 @@
   }
 
   .dm-meta-subtabs {
-    width: 100%;
+    display: none;
   }
 
-  .dm-meta-subtab {
-    flex: 1;
-    justify-content: center;
-    padding: 7px 9px;
-    font-size: 12px;
+  .dm-meta-toolbar-top .dm-mobile-tab-picker {
+    display: block;
   }
 
   .dm-meta-add-btn {

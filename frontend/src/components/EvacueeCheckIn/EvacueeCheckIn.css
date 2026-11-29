@@ -3261,23 +3261,73 @@
 
 @media (max-width: 767px) {
   .checkin-container.ea-page {
-    padding: 0 16px 32px;
+    padding: 0 14px 32px;
+    gap: 12px;
   }
 
   .ea-header {
-    padding-top: 16px;
+    padding-top: 14px;
+    gap: 10px;
   }
 
   .ea-title {
-    font-size: 22px;
+    font-size: 21px;
   }
 
   .ea-header-actions {
     width: 100%;
+    gap: 6px;
+  }
+
+  .ea-header-actions > .ea-select-dropdown {
+    flex: 1 1 calc(50% - 3px);
+    min-width: 0;
+  }
+
+  .ea-header-actions > .ea-select-dropdown:first-child .ea-select-menu {
+    left: 0;
+    right: auto;
   }
 
   .ea-select-trigger {
+    width: 100%;
     max-width: 100%;
+    justify-content: space-between;
+    padding: 0 10px;
+    font-size: 12.5px;
+  }
+
+  .ea-select-menu {
+    min-width: 220px;
+    max-width: calc(100vw - 28px);
+  }
+
+  .ea-export-btn {
+    flex: 1 1 100%;
+    justify-content: center;
+  }
+
+  .ea-op-banner {
+    padding: 12px 14px;
+  }
+
+  .ea-op-banner-inner {
+    flex-wrap: nowrap;
+    align-items: flex-start;
+    gap: 10px;
+  }
+
+  .ea-op-banner-left {
+    flex: 1 1 auto;
+    min-width: 0;
+    align-items: flex-start;
+    gap: 10px;
+  }
+
+  .ea-op-icon-tile {
+    width: 34px;
+    height: 34px;
+    flex: 0 0 34px;
   }
 
   .ea-op-banner-actions {
@@ -3286,6 +3336,14 @@
 
   .ea-banner-mobile-actions {
     display: block;
+    flex-shrink: 0;
+  }
+
+  .ea-banner-mobile-menu {
+    right: 0;
+    left: auto;
+    min-width: 196px;
+    max-width: calc(100vw - 32px);
   }
 }
 

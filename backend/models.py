@@ -1,3 +1,4 @@
+from flask import current_app, has_app_context
 from flask_sqlalchemy import SQLAlchemy
 from geoalchemy2 import Geometry
 from datetime import datetime, date, timezone
@@ -157,6 +158,11 @@ class User(BaseModel):
 
 
     def to_dict(self):
+        lgu_mfa_required = (
+            bool(current_app.config.get("LGU_TOTP_REQUIRED", True))
+            if has_app_context()
+            else True
+        )
         return {
             "id": self.id,
             "name": self.name,
@@ -167,7 +173,11 @@ class User(BaseModel):
             "role": self.role,
             "is_active": self.is_active,
             "totp_enabled": bool(self.totp_enabled),
-            "mfa_enabled": bool(self.totp_enabled or self.role == "admin"),
+            "mfa_enabled": bool(
+                self.totp_enabled
+                or self.role == "admin"
+                or (self.role == "lgu_personnel" and lgu_mfa_required)
+            ),
             "created_at": (
                 to_utc_iso(self.created_at)
                 if self.created_at
@@ -1376,6 +1386,11 @@ class Resident(BaseModel):
     def address(self):
         return self.family.address if self.family else None
 
+    @address.setter
+    def address(self, value):
+        if self.family is not None:
+            self.family.address = value
+
     @property
     def contact_number(self):
         return self.family.contact_number if self.family else None
@@ -1393,9 +1408,19 @@ class Resident(BaseModel):
     def vulnerable_members(self):
         return self.family.vulnerable_members if self.family else None
 
+    @vulnerable_members.setter
+    def vulnerable_members(self, value):
+        if self.family is not None:
+            self.family.vulnerable_members = value
+
     @property
     def remarks(self):
         return self.family.remarks if self.family else None
+
+    @remarks.setter
+    def remarks(self, value):
+        if self.family is not None:
+            self.family.remarks = value
 
     @property
     def uploaded_by(self):

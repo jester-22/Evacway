@@ -3498,6 +3498,70 @@
     padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 16px);
   }
 
+  .fm-detail-topline {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    margin: 0 0 14px 0;
+    padding-top: 6px;
+    padding-bottom: 8px;
+  }
+
+  .fm-detail-breadcrumb {
+    display: flex;
+    flex-wrap: nowrap;
+    overflow: hidden;
+    white-space: nowrap;
+    gap: 5px;
+    font-size: 12px;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .fm-detail-breadcrumb-link {
+    font-size: 12px;
+    min-width: 0;
+    flex: 0 1 auto;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+
+  .fm-detail-breadcrumb-link span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .fm-detail-breadcrumb-current {
+    font-size: 12px;
+    flex: 0 0 auto;
+    max-width: 48%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .fm-detail-breadcrumb-sep {
+    flex-shrink: 0;
+    font-size: 9px;
+  }
+
+  .fm-member-detail-actions {
+    width: 100%;
+    margin-left: 0;
+    justify-content: flex-start;
+    gap: 6px;
+  }
+
+  .fm-member-detail-actions .fm-detail-action-btn {
+    flex: 1 1 auto;
+    justify-content: center;
+    height: 36px;
+    font-size: 12.5px;
+    padding: 0 10px;
+  }
+
   .fm-members-section-header {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;

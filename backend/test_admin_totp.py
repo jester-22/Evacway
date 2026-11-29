@@ -532,6 +532,90 @@ class AdminTotpTests(unittest.TestCase):
         )
         self.assertEqual(admin_disable.status_code, 403)
 
+    def test_lgu_2fa_is_enforced_by_default_and_cannot_be_disabled(self):
+        from routes.auth import _consumed_email_otp_jtis, _email_otp_send_times
+
+        _email_otp_send_times.clear()
+        _consumed_email_otp_jtis.clear()
+        _login_rate_buckets.clear()
+
+        lgu = User(
+            name="Mandatory 2FA LGU",
+            email="mandatory.lgu@gmail.com",
+            password_hash=generate_password_hash("LguPass-123!"),
+            role="lgu_personnel",
+            is_active=True,
+        )
+        db.session.add(lgu)
+        db.session.commit()
+
+        # Simulate default production config (no LGU_TOTP_REQUIRED override)
+        previous = self.app.config.pop("LGU_TOTP_REQUIRED", None)
+        try:
+            login_resp = self.client.post("/api/auth/login", json={
+                "email": "mandatory.lgu@gmail.com",
+                "password": "LguPass-123!",
+            })
+            self.assertEqual(login_resp.status_code, 200)
+            self.assertNotIn("access_token", login_resp.json)
+            self.assertTrue(login_resp.json.get("totp_enrollment_required"))
+            self.assertTrue(login_resp.json.get("email_otp_available"))
+
+            sent_codes = []
+            with patch(
+                "routes.auth.send_staff_mfa_email_code",
+                side_effect=lambda user, code, expires_minutes=10: sent_codes.append(code),
+            ):
+                send_resp = self.client.post(
+                    "/api/auth/staff/mfa/email/send",
+                    json={"challenge_token": login_resp.json["setup_token"]},
+                )
+                self.assertEqual(send_resp.status_code, 200, send_resp.json)
+
+            verify_resp = self.client.post(
+                "/api/auth/staff/mfa/email/verify",
+                json={"email_otp_token": send_resp.json["email_otp_token"], "code": sent_codes[0]},
+            )
+            self.assertEqual(verify_resp.status_code, 200, verify_resp.json)
+            token = verify_resp.json["access_token"]
+            self.assertTrue(token)
+            self.assertTrue(verify_resp.json["user"]["mfa_enabled"])
+            self.assertTrue(verify_resp.json["user"]["mfa_required_by_policy"])
+
+            me_resp = self.client.get("/api/users/me", headers={"Authorization": f"Bearer {token}"})
+            self.assertEqual(me_resp.status_code, 200)
+            self.assertTrue(me_resp.json["mfa_required_by_policy"])
+            self.assertTrue(me_resp.json["mfa_enabled"])
+
+            # LGU cannot change email to an undeliverable .local address without recovery email
+            bad_email_resp = self.client.patch(
+                "/api/users/me",
+                headers={"Authorization": f"Bearer {token}"},
+                json={"name": "Mandatory 2FA LGU", "email": "locked@evacway.local"},
+            )
+            self.assertEqual(bad_email_resp.status_code, 400)
+
+            # Pre-deploy unverified LGU session triggers mfa_reauth_required
+            stale_token = create_access_token(identity=str(lgu.id), additional_claims={
+                "account_type": "user",
+                "role": "lgu_personnel",
+                "mfa_verified": False,
+                "mfa_version": int(lgu.mfa_version or 0),
+            })
+            stale_resp = self.client.get("/api/users/me", headers={"Authorization": f"Bearer {stale_token}"})
+            self.assertEqual(stale_resp.status_code, 403)
+            self.assertEqual(stale_resp.json.get("code"), "mfa_reauth_required")
+
+            disable_resp = self.client.post(
+                "/api/users/me/mfa/disable",
+                headers={"Authorization": f"Bearer {token}"},
+                json={"current_password": "LguPass-123!"},
+            )
+            self.assertEqual(disable_resp.status_code, 403)
+        finally:
+            if previous is not None:
+                self.app.config["LGU_TOTP_REQUIRED"] = previous
+
 
 if __name__ == "__main__":
     unittest.main()

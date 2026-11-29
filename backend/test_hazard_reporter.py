@@ -165,7 +165,7 @@ class HazardReporterTests(unittest.TestCase):
         )
         self.lgu_token = create_access_token(
             identity=str(self.lgu.id),
-            additional_claims={'role': 'lgu_personnel', 'account_type': 'user', 'name': self.lgu.name},
+            additional_claims={'role': 'lgu_personnel', 'account_type': 'user', 'name': self.lgu.name, 'mfa_verified': True, 'mfa_version': 0},
         )
         self.resident_token = create_access_token(
             identity=str(self.resident_account.id),

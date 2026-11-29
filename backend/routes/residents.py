@@ -36,7 +36,13 @@ from models import (
 from services.mailer import send_password_setup_email
 from services.password_setup import create_password_setup_token
 
-from utils import get_optional_caller, public_room_payload, role_required
+from utils import (
+    get_active_roster_year,
+    get_optional_caller,
+    is_resident_in_active_roster_year,
+    public_room_payload,
+    role_required,
+)
 
 
 residents_bp = Blueprint('residents', __name__)
@@ -2328,15 +2334,15 @@ def lookup_my_evacuation_center():
     matching_families = []
     normalized_name = normalize_name(full_name)
     if normalized_name and barangay_id and birthdate:
-        candidate_families = (
-            Family.query.options(selectinload(Family.residents))
-            .filter_by(
-                barangay_id=barangay_id,
-                searchable=True,
-                find_someone_opt_out=False,
-            )
-            .all()
+        active_year = get_active_roster_year()
+        candidate_query = Family.query.options(selectinload(Family.residents)).filter_by(
+            barangay_id=barangay_id,
+            searchable=True,
+            find_someone_opt_out=False,
         )
+        if active_year is not None:
+            candidate_query = candidate_query.filter(Family.roster_year_id == active_year.id)
+        candidate_families = candidate_query.all()
         for family in candidate_families:
             if normalize_name(family.head_name) != normalized_name:
                 continue
@@ -2373,6 +2379,13 @@ def get_my_evacuation_center():
     if caller.get('role') != 'resident':
         _record_resident_lookup('my_center_self', caller, found=False)
         return jsonify({'error': 'Resident access required.'}), 403
+
+    resident = db.session.get(Resident, caller['resident_id'])
+    in_active_year, _ = is_resident_in_active_roster_year(resident)
+    if not in_active_year:
+        _record_resident_lookup('my_center_self', caller, found=False)
+        _apply_lookup_miss_delay('my_center', caller, False)
+        return _no_center_match_response()
 
     assignment = EvacuationAssignment.query.filter_by(
         resident_id=caller['resident_id']
@@ -2448,15 +2461,15 @@ def find_evacuation_center_for_resident():
         and barangay_id is not None
         and barangay_id > 0
     ):
-        families = (
-            Family.query.options(selectinload(Family.residents))
-            .filter_by(
-                searchable=True,
-                find_someone_opt_out=False,
-                barangay_id=barangay_id,
-            )
-            .all()
+        active_year = get_active_roster_year()
+        families_query = Family.query.options(selectinload(Family.residents)).filter_by(
+            searchable=True,
+            find_someone_opt_out=False,
+            barangay_id=barangay_id,
         )
+        if active_year is not None:
+            families_query = families_query.filter(Family.roster_year_id == active_year.id)
+        families = families_query.all()
         matching_families = []
         for family in families:
             if not any(

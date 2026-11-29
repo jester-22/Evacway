@@ -1001,15 +1001,16 @@ body:has(.ew) {
 
 .ew-footer-inner {
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   align-items: start;
-  gap: 28px;
+  gap: 24px 20px;
 }
 
 .ew-footer-brand-col {
+  grid-column: 1 / -1;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
   max-width: 640px;
 }
 
@@ -1035,7 +1036,7 @@ body:has(.ew) {
 }
 
 .ew-footer-divider {
-  display: inline-block;
+  display: none;
   width: 1px;
   height: 28px;
   background: #64748b;
@@ -1612,6 +1613,15 @@ body:has(.ew) {
     grid-template-columns: minmax(0, 1.1fr) minmax(150px, 0.7fr) minmax(220px, 1fr);
     align-items: flex-start;
     gap: 32px;
+  }
+
+  .ew-footer-brand-col {
+    grid-column: auto;
+    gap: 16px;
+  }
+
+  .ew-footer-divider {
+    display: inline-block;
   }
 }
 

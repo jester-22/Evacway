@@ -145,7 +145,7 @@ class ResidentRegistrationApiTests(unittest.TestCase):
         db.session.commit()
         token = create_access_token(
             identity=str(user.id),
-            additional_claims={'role': role, 'name': user.name, 'account_type': 'user', 'mfa_verified': role == 'admin', 'mfa_version': 0},
+            additional_claims={'role': role, 'name': user.name, 'account_type': 'user', 'mfa_verified': role in ('admin', 'lgu_personnel'), 'mfa_version': 0},
         )
         return {'user': user, 'headers': {'Authorization': f'Bearer {token}'}}
 
@@ -747,7 +747,7 @@ class ResidentRegistrationApiTests(unittest.TestCase):
             'email': self.lgu['user'].email, 'password': 'Secret123!',
         })
         self.assertEqual(lgu_login.status_code, 200)
-        self.assertEqual(lgu_login.get_json()['user']['role'], 'lgu_personnel')
+        self.assertTrue(lgu_login.get_json()['totp_enrollment_required'])
 
     def test_resident_login_token_cannot_access_staff_routes_after_role_claim_edit(self):
         resident = self._create_roster_resident()

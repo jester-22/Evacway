@@ -20,6 +20,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../../services/api";
+import { useAuth } from "../../context/AuthContext";
 import { appConfirm } from "../../utils/appDialog";
 import {
   invalidateEvacuationQueries,
@@ -74,6 +75,8 @@ function formatHouseholdCode(idOrCode) {
 }
 
 function BarangayManager() {
+  const { user } = useAuth();
+  const isAdmin = user?.role === "admin";
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -2048,14 +2051,16 @@ function BarangayManager() {
           </div>
 
           <div className="bm-list-header-actions">
-            <Button
-              variant="secondary"
-              onClick={handleHeaderExportCsv}
-              disabled={workspaceTab === "barangays" && filteredBarangays.length === 0}
-            >
-              <Download size={16} strokeWidth={2} aria-hidden="true" />
-              <span>Export CSV</span>
-            </Button>
+            {(workspaceTab === "barangays" || isAdmin) && (
+              <Button
+                variant="secondary"
+                onClick={handleHeaderExportCsv}
+                disabled={workspaceTab === "barangays" && filteredBarangays.length === 0}
+              >
+                <Download size={16} strokeWidth={2} aria-hidden="true" />
+                <span>Export CSV</span>
+              </Button>
+            )}
             <Button variant="primary" onClick={handleHeaderAddFamily}>
               <Plus size={16} strokeWidth={2} aria-hidden="true" />
               <span>Add Family</span>
@@ -2689,13 +2694,15 @@ function BarangayManager() {
                 </div>
 
                 <div className="bm-detail-header-actions">
-                  <Button
-                    variant="secondary"
-                    onClick={() => familyActionsRef.current?.exportFamilies?.()}
-                  >
-                    <Download size={16} strokeWidth={2} aria-hidden="true" />
-                    <span>Export CSV</span>
-                  </Button>
+                  {isAdmin && (
+                    <Button
+                      variant="secondary"
+                      onClick={() => familyActionsRef.current?.exportFamilies?.()}
+                    >
+                      <Download size={16} strokeWidth={2} aria-hidden="true" />
+                      <span>Export CSV</span>
+                    </Button>
+                  )}
                   <Button
                     variant="primary"
                     onClick={() => familyActionsRef.current?.openAddFamilyWizard?.()}

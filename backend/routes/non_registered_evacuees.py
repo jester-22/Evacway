@@ -9,7 +9,19 @@ from openpyxl import Workbook
 from sqlalchemy import func, or_
 from sqlalchemy.exc import IntegrityError
 
-from models import db, NonRegisteredEvacuee, EvacuationCenter, EvacuationCenterRoom, Resident, SystemLog, PHILIPPINES_TZ, to_utc_iso
+from models import (
+    db,
+    Family,
+    NonRegisteredEvacuee,
+    EvacuationCenter,
+    EvacuationCenterRoom,
+    Resident,
+    SystemLog,
+    PHILIPPINES_TZ,
+    active_assignment_year_filter,
+    get_active_roster_year_id,
+    to_utc_iso,
+)
 from services.non_registered_evacuees import (
     PERSON_FIELDS, table_ready, resolve_operation, validate_person, parse_timestamp, center_occupancy,
 )
@@ -357,7 +369,10 @@ def duplicate_names():
         return jsonify(matches=[])
     terms = search.split()
     query = NonRegisteredEvacuee.query.filter_by(operation_id=operation.id)
-    residents = Resident.query
+    active_ry_id = get_active_roster_year_id()
+    residents = Resident.query.outerjoin(Family, Resident.family_id == Family.id)
+    if active_ry_id is not None:
+        residents = residents.filter(active_assignment_year_filter(active_ry_id))
     for term in terms:
         query = query.filter(or_(*[getattr(NonRegisteredEvacuee, key).icontains(term, autoescape=True) for key in ('first_name', 'middle_name', 'last_name')]))
         residents = residents.filter(or_(*[getattr(Resident, key).icontains(term, autoescape=True) for key in ('first_name', 'middle_name', 'last_name')]))

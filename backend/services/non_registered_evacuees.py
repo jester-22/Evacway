@@ -146,9 +146,19 @@ def center_occupancy(center_id, operation=None):
     ).scalar() or 0
     # Legacy active arrivals may predate operation-history recording.
     if operation.status == 'active':
+        from models import Family, Resident, active_assignment_year_filter, get_active_roster_year_id
         room_ids = db.session.query(EvacuationCenterRoom.id).filter_by(evacuation_center_id=center_id)
-        registered = db.session.query(func.count(func.distinct(EvacuationAssignment.resident_id))).filter(
-            EvacuationAssignment.checked_in_at.isnot(None),
-            or_(EvacuationAssignment.evacuation_center_id == center_id, EvacuationAssignment.room_id.in_(room_ids)),
-        ).scalar() or 0
+        reg_q = (
+            db.session.query(func.count(func.distinct(EvacuationAssignment.resident_id)))
+            .outerjoin(Resident, Resident.id == EvacuationAssignment.resident_id)
+            .outerjoin(Family, Family.id == Resident.family_id)
+            .filter(
+                EvacuationAssignment.checked_in_at.isnot(None),
+                or_(EvacuationAssignment.evacuation_center_id == center_id, EvacuationAssignment.room_id.in_(room_ids)),
+            )
+        )
+        active_ry_id = get_active_roster_year_id()
+        if active_ry_id is not None:
+            reg_q = reg_q.filter(active_assignment_year_filter(active_ry_id))
+        registered = reg_q.scalar() or 0
     return int(registered) + present_counts(operation.id).get(center_id, 0)

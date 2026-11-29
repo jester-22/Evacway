@@ -71,7 +71,8 @@ export function parseOpenFreeMapTileUrl(value) {
   try {
     const url = new URL(value, "https://tiles.openfreemap.org");
     if (url.hostname !== "tiles.openfreemap.org") return null;
-    const match = url.pathname.match(/^\/planet\/(?:[A-Za-z0-9_-]+\/)?(\d+)\/(\d+)\/(\d+)\.pbf$/);
+    if (url.pathname.startsWith("/fonts/")) return null;
+    const match = url.pathname.match(/^\/[A-Za-z0-9_-]+\/(?:[A-Za-z0-9_-]+\/)?(\d+)\/(\d+)\/(\d+)\.pbf$/);
     if (!match) return null;
     const [, zoom, x, y] = match.map(Number);
     if (zoom < OFFLINE_MAP_MIN_ZOOM || zoom > OFFLINE_MAP_MAX_ZOOM

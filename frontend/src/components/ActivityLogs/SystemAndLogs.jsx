@@ -145,7 +145,7 @@ function SystemAndLogs({ logs = [], user = null, loading = false, error = "" }) 
     return () => clearInterval(timer);
   }, []);
 
-  const usersQuery = useUsers();
+  const usersQuery = useUsers({ enabled: !isPersonnel });
   const users = usersQuery.data || [];
 
   const userMap = useMemo(() => {
@@ -164,9 +164,10 @@ function SystemAndLogs({ logs = [], user = null, loading = false, error = "" }) 
       };
     }
     if (log.user_name) {
+      const rawRole = log.user_role || log.role;
       return {
         name: log.user_name,
-        role: ROLE_LABELS[log.role] || log.role || "",
+        role: ROLE_LABELS[rawRole] || rawRole || "",
       };
     }
     if (log.user_id != null) {

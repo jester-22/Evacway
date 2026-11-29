@@ -507,7 +507,7 @@ export default function RoomDetailsModal({
             className="admin-map-btn admin-map-btn-primary"
             onClick={() => {
               navigate(
-                `${basePath}?tab=centers&center=${centerId}&subtab=households&room=${room.id}`
+                `${basePath}/evacuation-centers/${centerId}/rooms/${room.id}`
               );
             }}
           >
@@ -520,7 +520,7 @@ export default function RoomDetailsModal({
               className="admin-map-btn admin-map-btn-secondary"
               onClick={() => {
                 navigate(
-                  `${basePath}?tab=centers&center=${centerId}&subtab=rooms&room=${room.id}`
+                  `${basePath}/evacuation-centers/${centerId}?tab=structure`
                 );
               }}
             >

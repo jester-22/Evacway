@@ -25,13 +25,10 @@ test("map key is shown in Help, not in the layer toggle panel", () => {
   assert.match(styles, /\.help-popover\s*\{[^}]*max-height:\s*calc\(100dvh - 92px\)[^}]*overflow-y:\s*auto/);
 });
 
-test("saved offline map hover shows one confirmation without a duplicate tooltip", () => {
-  const buttonStart = component.indexOf("offline-map-download-btn");
-  const buttonEnd = component.indexOf("</button>", buttonStart);
-  const downloadButton = component.slice(buttonStart, buttonEnd);
-
-  assert.ok(!downloadButton.includes("title="));
-  assert.match(downloadButton, /aria-label=/);
-  assert.match(component, /Sogod map saved for offline use\./);
-  assert.match(styles, /\.offline-map-download-btn\.active:hover \.map-control-tooltip[^}]*visibility:\s*hidden/);
+test("Sogod offline map auto-caches in the background without a manual download button", () => {
+  assert.ok(!component.includes("offline-map-download-btn"));
+  assert.ok(component.includes("prefetchOfflinePublicSafetyData"));
+  assert.ok(component.includes("prefetchOpenFreeMapStyleAssets"));
+  assert.ok(component.includes("evacway-public-map-tiles-v1"));
+  assert.ok(component.includes("evacway_sogod_offline_map_saved_at"));
 });

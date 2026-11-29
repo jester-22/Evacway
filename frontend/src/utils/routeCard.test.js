@@ -28,6 +28,14 @@ test("route card leaves missing capacity unknown instead of displaying zero", ()
   ]);
 
   assert.deepEqual(capacity, { freeFamilySlots: null, freePeopleSpaces: null });
+  assert.deepEqual(getCenterAvailability(7, []), {
+    status: "unavailable",
+    freePeopleSpaces: null,
+  });
+  assert.deepEqual(
+    getCenterAvailability(7, [{ evacuation_center_id: 7, status: "Available" }]),
+    { status: "unavailable", freePeopleSpaces: null }
+  );
 });
 
 test("availability is full when either family slots or people spaces run out", () => {

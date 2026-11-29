@@ -76,7 +76,7 @@ def get_openfreemap_tile_url_template():
         parsed_url = urlparse(tile_url)
         if parsed_url.scheme != "https" or parsed_url.hostname != "tiles.openfreemap.org":
             raise ValueError("OpenFreeMap returned an unsupported tile URL.")
-        if not re.fullmatch(r"/planet/[A-Za-z0-9_-]+/\{z\}/\{x\}/\{y\}\.pbf", parsed_url.path):
+        if not re.fullmatch(r"/(?:planet|backup_planet)/[A-Za-z0-9_-]+/\{z\}/\{x\}/\{y\}\.pbf", parsed_url.path):
             raise ValueError("OpenFreeMap returned an unsupported tile template.")
 
         _tile_url_template = tile_url

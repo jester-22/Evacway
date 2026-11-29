@@ -260,18 +260,22 @@ export default function BuildingDetailsModal({
     (total, room) => total + Number(room.available_spaces || 0),
     0
   );
-  const publicBuildingStatusRaw = data?.status || "Available";
+  const publicBuildingStatusRaw =
+    loading && !data ? "Loading" : (data?.status || building.status || "Available");
   const publicBuildingStatus = publicBuildingStatusRaw
     .replaceAll("_", " ")
     .replace(/^\w/, (letter) => letter.toUpperCase());
   const publicBuildingStatusVariant =
-    publicBuildingStatus.toLowerCase() === "closed"
-      ? "inactive"
-      : publicBuildingStatus.toLowerCase() === "under repair"
-        ? "warn"
-        : publicBuildingStatus.toLowerCase() === "full"
-          ? "full"
-          : "available";
+    loading && !data
+      ? "neutral"
+      : publicBuildingStatus.toLowerCase() === "closed"
+        ? "inactive"
+        : publicBuildingStatus.toLowerCase() === "under repair" ||
+            publicBuildingStatus.toLowerCase() === "near capacity"
+          ? "warn"
+          : publicBuildingStatus.toLowerCase() === "full"
+            ? "full"
+            : "available";
 
   let statusLabel = "Available";
   let statusVariant = "available";
@@ -377,12 +381,18 @@ export default function BuildingDetailsModal({
             <div className="bldg-modal-occ-wrapper">
               <div className="bldg-occ-card" aria-label="Building availability">
                 <div className="bldg-occ-card-bottom">
-                  <span className="bldg-occ-bottom-meta">
-                    {availableFamilySlots} free family {availableFamilySlots === 1 ? "slot" : "slots"}
-                  </span>
-                  <span className="bldg-occ-bottom-meta">
-                    {availablePeopleSpaces} free people {availablePeopleSpaces === 1 ? "space" : "spaces"}
-                  </span>
+                  {loading && !data ? (
+                    <span className="bldg-occ-bottom-meta">Loading availability...</span>
+                  ) : (
+                    <>
+                      <span className="bldg-occ-bottom-meta">
+                        {availableFamilySlots} free family {availableFamilySlots === 1 ? "slot" : "slots"}
+                      </span>
+                      <span className="bldg-occ-bottom-meta">
+                        {availablePeopleSpaces} free people {availablePeopleSpaces === 1 ? "space" : "spaces"}
+                      </span>
+                    </>
+                  )}
                 </div>
               </div>
             </div>

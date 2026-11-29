@@ -1,8 +1,13 @@
 const PRECACHE_URLS = [];
-const SHELL_CACHE = "evacway-app-shell-v2";
+const SHELL_CACHE = "evacway-app-shell-v3";
 const CENTERS_CACHE = "evacway-public-centers-v2";
 const MAP_TILES_CACHE = "evacway-public-map-tiles-v1";
 const MAP_ASSETS_CACHE = "evacway-openfreemap-assets-v1";
+const PUBLIC_SAFETY_PATHS = new Set([
+  "/api/road-segments",
+  "/api/hazard-reports/public",
+  "/api/hazard-zones",
+]);
 const MAP_TILE_PATH = /^\/api\/public\/offline-map\/tiles\/(\d+)\/(\d+)\/(\d+)$/;
 const MAX_MAP_TILES = 3000;
 const MAX_MAP_BYTES = 50 * 1024 * 1024;
@@ -52,7 +57,7 @@ async function refreshCenters(request, cache) {
   }
 
   const cacheable = responseWithHeaders(response, { "X-EvacWay-Saved-At": savedAt });
-  await cache.put(request, cacheable);
+  await cache.put(request.url, cacheable);
   await announceSavedData(savedAt);
   return response;
 }
@@ -61,7 +66,7 @@ async function handlePublicCenters(request, event) {
   if (hasAuthorization(request)) return fetch(request);
 
   const cache = await caches.open(CENTERS_CACHE);
-  const cached = await cache.match(request);
+  const cached = await cache.match(request.url, { ignoreVary: true }) || await cache.match(request, { ignoreVary: true });
   if (cached) {
     const savedAt = cached.headers.get("X-EvacWay-Saved-At");
     if (savedAt) await announceSavedData(savedAt);
@@ -70,6 +75,26 @@ async function handlePublicCenters(request, event) {
   }
 
   return refreshCenters(request, cache);
+}
+
+async function handlePublicSafetyData(request) {
+  if (hasAuthorization(request)) return fetch(request);
+
+  const cache = await caches.open(CENTERS_CACHE);
+  try {
+    const networkRequest = new Request(request, { cache: "no-store", credentials: "omit" });
+    const response = await fetch(networkRequest);
+    if (response.ok) {
+      const savedAt = response.headers.get("Date") || new Date().toISOString();
+      const cacheable = responseWithHeaders(response, { "X-EvacWay-Saved-At": savedAt });
+      await cache.put(request.url, cacheable);
+    }
+    return response;
+  } catch {
+    const cached = await cache.match(request.url, { ignoreVary: true }) || await cache.match(request, { ignoreVary: true });
+    if (cached) return cached;
+    return Response.error();
+  }
 }
 
 function isSogodTileRequest(request) {
@@ -122,7 +147,7 @@ async function storeMapTile(request, response) {
     "X-EvacWay-Saved-At": savedAt,
     "X-EvacWay-Tile-Bytes": size,
   });
-  await cache.put(request, cachedResponse);
+  await cache.put(request.url, cachedResponse);
   await announceSavedData(savedAt);
 }
 
@@ -135,7 +160,7 @@ async function cacheTile(request, response) {
 
 async function handleMapTile(request, event) {
   const cache = await caches.open(MAP_TILES_CACHE);
-  const cached = await cache.match(request);
+  const cached = await cache.match(request.url, { ignoreVary: true }) || await cache.match(request, { ignoreVary: true });
   if (cached) {
     const savedAt = cached.headers.get("X-EvacWay-Saved-At");
     if (savedAt) await announceSavedData(savedAt);
@@ -153,22 +178,25 @@ async function handleMapTile(request, event) {
 function isOpenFreeMapAsset(request) {
   if (request.method !== "GET" || hasAuthorization(request)) return false;
   const url = new URL(request.url);
-  return url.hostname === MAP_ASSET_HOST
-    && !url.pathname.startsWith("/planet/")
-    && (url.pathname === "/planet" || /^\/(styles|sprites|fonts)\//.test(url.pathname));
+  if (url.hostname !== MAP_ASSET_HOST) return false;
+  // Vector tiles (*.pbf outside /fonts/) are proxied through /api/public/offline-map/tiles/*
+  if (url.pathname.endsWith(".pbf") && !url.pathname.startsWith("/fonts/")) return false;
+  // Match root TileJSON endpoints (/planet, /backup_planet, etc.) and style/sprite/font/raster assets
+  return /^\/[A-Za-z0-9_-]+$/.test(url.pathname)
+    || /^\/(styles|sprites|fonts|natural_earth)\//.test(url.pathname);
 }
 
 async function handleOpenFreeMapAsset(request, event) {
   const cache = await caches.open(MAP_ASSETS_CACHE);
-  const cached = await cache.match(request);
+  const cached = await cache.match(request.url, { ignoreVary: true }) || await cache.match(request, { ignoreVary: true });
   if (cached) {
     event.waitUntil(fetch(request).then(async (response) => {
-      if (response.ok) await cache.put(request, response.clone());
+      if (response.ok) await cache.put(request.url, response.clone());
     }).catch(() => undefined));
     return cached;
   }
   const response = await fetch(request);
-  if (response.ok) await cache.put(request, response.clone());
+  if (response.ok) await cache.put(request.url, response.clone());
   return response;
 }
 
@@ -210,6 +238,11 @@ self.addEventListener("fetch", (event) => {
 
   if (url.origin === self.location.origin && url.pathname === "/api/public/offline-centers") {
     event.respondWith(handlePublicCenters(request, event));
+    return;
+  }
+
+  if (url.origin === self.location.origin && PUBLIC_SAFETY_PATHS.has(url.pathname)) {
+    event.respondWith(handlePublicSafetyData(request));
     return;
   }
 

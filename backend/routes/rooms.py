@@ -17,6 +17,8 @@ from models import (
     NonRegisteredEvacuee,
     Resident,
     SystemLog,
+    active_assignment_year_filter,
+    get_active_roster_year_id,
     to_utc_iso,
 )
 
@@ -46,6 +48,25 @@ def _positive_room_limit(data, key, default, label, legacy_key=None, minimum=1):
             raise ValueError(f'{label} must be at least {minimum}')
         raise ValueError(f'{label} must be greater than 0')
     return parsed
+
+
+def _room_assignment_counts(room_id):
+    """Return (assigned_count, checked_in_count) for a room scoped to the active roster year."""
+    active_ry_id = get_active_roster_year_id()
+    q = (
+        db.session.query(
+            func.count(EvacuationAssignment.id),
+            func.count(EvacuationAssignment.checked_in_at),
+        )
+        .select_from(EvacuationAssignment)
+        .outerjoin(Resident, EvacuationAssignment.resident_id == Resident.id)
+        .outerjoin(Family, Resident.family_id == Family.id)
+        .filter(EvacuationAssignment.room_id == room_id)
+    )
+    if active_ry_id is not None:
+        q = q.filter(active_assignment_year_filter(active_ry_id))
+    row = q.first()
+    return int((row[0] if row else 0) or 0), int((row[1] if row else 0) or 0)
 
 
 def _room_capacity_payload(room, usage=None):
@@ -117,22 +138,26 @@ def get_rooms(center_id):
         ]
         return jsonify(result)
 
-    occupied_by_room = (
-        dict(
+    active_ry_id = get_active_roster_year_id()
+    if room_ids:
+        occ_q = (
             db.session.query(
                 EvacuationAssignment.room_id,
                 func.count(EvacuationAssignment.id),
             )
+            .select_from(EvacuationAssignment)
+            .outerjoin(Resident, EvacuationAssignment.resident_id == Resident.id)
+            .outerjoin(Family, Resident.family_id == Family.id)
             .filter(
                 EvacuationAssignment.room_id.in_(room_ids),
                 EvacuationAssignment.checked_in_at.isnot(None),
             )
-            .group_by(EvacuationAssignment.room_id)
-            .all()
         )
-        if room_ids
-        else {}
-    )
+        if active_ry_id is not None:
+            occ_q = occ_q.filter(active_assignment_year_filter(active_ry_id))
+        occupied_by_room = dict(occ_q.group_by(EvacuationAssignment.room_id).all())
+    else:
+        occupied_by_room = {}
 
     result = []
 
@@ -377,10 +402,7 @@ def update_room(room_id):
 
     usage = room.capacity_usage()
     current_assigned = usage['used_spaces']
-    current_occupied = EvacuationAssignment.query.filter(
-        EvacuationAssignment.room_id == room.id,
-        EvacuationAssignment.checked_in_at.isnot(None)
-    ).count()
+    _, current_occupied = _room_assignment_counts(room.id)
 
     current_usage = room.capacity_usage()
     for key, label, used_key, current_limit, minimum in (
@@ -558,11 +580,7 @@ def update_room_location(room_id):
         )
         db.session.commit()
 
-        assigned = EvacuationAssignment.query.filter_by(room_id=room.id).count()
-        occupied = EvacuationAssignment.query.filter(
-            EvacuationAssignment.room_id == room.id,
-            EvacuationAssignment.checked_in_at.isnot(None)
-        ).count()
+        assigned, occupied = _room_assignment_counts(room.id)
         is_assigned = assigned > 0
         room_data = room.to_dict()
         room_data["occupied"] = occupied
@@ -607,11 +625,7 @@ def update_room_location(room_id):
     )
     db.session.commit()
 
-    assigned = EvacuationAssignment.query.filter_by(room_id=room.id).count()
-    occupied = EvacuationAssignment.query.filter(
-        EvacuationAssignment.room_id == room.id,
-        EvacuationAssignment.checked_in_at.isnot(None)
-    ).count()
+    assigned, occupied = _room_assignment_counts(room.id)
     is_assigned = assigned > 0
     room_data = room.to_dict()
     room_data["occupied"] = occupied
@@ -642,7 +656,7 @@ def toggle_room_active(room_id):
 
     # Check for assigned families or present walk-ins before deactivating
     if room.is_active:
-        active_assignments = EvacuationAssignment.query.filter_by(room_id=room.id).count()
+        active_assignments, _ = _room_assignment_counts(room.id)
         if active_assignments > 0:
             return jsonify({
                 "error": f"Cannot deactivate room with {active_assignments} assigned resident(s). Please move or unassign families first."
@@ -679,11 +693,7 @@ def toggle_room_active(room_id):
     db.session.add(SystemLog(user_id=user_id, action=f"{action} room: {room.room_number}" + (f" (floor {room.floor})" if room.floor is not None else "") + f" (ID: {room.id})"))
     db.session.commit()
 
-    assigned = EvacuationAssignment.query.filter_by(room_id=room.id).count()
-    occupied = EvacuationAssignment.query.filter(
-        EvacuationAssignment.room_id == room.id,
-        EvacuationAssignment.checked_in_at.isnot(None)
-    ).count()
+    assigned, occupied = _room_assignment_counts(room.id)
     is_assigned = assigned > 0
     room_data = room.to_dict()
     room_data["occupied"] = occupied
@@ -711,7 +721,7 @@ def delete_room(room_id):
 
     # Keep assigned households attached to their room. Once cleared, remove the
     # room row instead of leaving an inactive record behind.
-    active_assignments = EvacuationAssignment.query.filter_by(room_id=room.id).count()
+    active_assignments, _ = _room_assignment_counts(room.id)
     if active_assignments > 0:
         return jsonify({
             "error": f"Cannot delete room with {active_assignments} assigned resident(s). Please move or unassign families first."
@@ -794,7 +804,16 @@ def get_room_families(room_id):
     if not room:
         return jsonify({"error": "Room not found"}), 404
 
-    assignments = EvacuationAssignment.query.filter_by(room_id=room_id).all()
+    active_ry_id = get_active_roster_year_id()
+    assignments_q = (
+        EvacuationAssignment.query
+        .outerjoin(Resident, EvacuationAssignment.resident_id == Resident.id)
+        .outerjoin(Family, Resident.family_id == Family.id)
+        .filter(EvacuationAssignment.room_id == room_id)
+    )
+    if active_ry_id is not None:
+        assignments_q = assignments_q.filter(active_assignment_year_filter(active_ry_id))
+    assignments = assignments_q.all()
 
     total_assigned = len(assignments)
     total_occupied = sum(1 for a in assignments if a.checked_in_at is not None)
@@ -1106,14 +1125,17 @@ def get_available_families(room_id):
     if not room:
         return jsonify({"error": "Room not found"}), 404
 
+    active_ry_id = get_active_roster_year_id()
     # Find families that currently have active evacuation assignments
-    assigned_family_ids = (
+    assigned_family_q = (
         db.session.query(Resident.family_id)
         .join(EvacuationAssignment, EvacuationAssignment.resident_id == Resident.id)
+        .join(Family, Family.id == Resident.family_id)
         .filter(Resident.family_id.is_not(None))
-        .distinct()
-        .all()
     )
+    if active_ry_id is not None:
+        assigned_family_q = assigned_family_q.filter(active_assignment_year_filter(active_ry_id))
+    assigned_family_ids = assigned_family_q.distinct().all()
     assigned_ids = [row[0] for row in assigned_family_ids]
 
     center = EvacuationCenter.query.get(room.evacuation_center_id)
@@ -1124,6 +1146,8 @@ def get_available_families(room_id):
     )
 
     query = Family.query
+    if active_ry_id is not None:
+        query = query.filter(active_assignment_year_filter(active_ry_id))
     if linked_barangay_ids:
         query = query.filter(Family.barangay_id.in_(linked_barangay_ids))
     if assigned_ids:
@@ -1258,6 +1282,18 @@ def assign_families(room_id):
             ):
                 return jsonify({"error": "All selected residents must belong to a barangay served by this evacuation center"}), 400
 
+    # Reject archived-year families from receiving new room assignments
+    active_ry_id = get_active_roster_year_id()
+    if active_ry_id is not None:
+        archived_family = next(
+            (fam for fam in families_to_assign if fam.roster_year_id is not None and fam.roster_year_id != active_ry_id),
+            None,
+        )
+        if archived_family is not None:
+            return jsonify({
+                "error": f"Family '{archived_family.head_name}' ({archived_family.family_code}) belongs to an archived census year and cannot be assigned."
+            }), 400
+
     # Validate that none of the families are already assigned
     for fam in families_to_assign:
         already_assigned = (
@@ -1347,10 +1383,7 @@ def assign_families(room_id):
 
     db.session.expire(room, ['assignments'])
     new_usage = room.capacity_usage()
-    current_checked_in = EvacuationAssignment.query.filter(
-        EvacuationAssignment.room_id == room.id,
-        EvacuationAssignment.checked_in_at.isnot(None)
-    ).count()
+    _, current_checked_in = _room_assignment_counts(room.id)
     is_assigned = new_usage['used_spaces'] > 0
 
     return jsonify({
@@ -1446,10 +1479,7 @@ def remove_family_from_room(room_id, resident_or_family_id):
 
     current_usage = room.capacity_usage()
     current_assigned = current_usage['used_spaces']
-    current_occupied = EvacuationAssignment.query.filter(
-        EvacuationAssignment.room_id == room.id,
-        EvacuationAssignment.checked_in_at.isnot(None)
-    ).count()
+    _, current_occupied = _room_assignment_counts(room.id)
     is_assigned = current_assigned > 0
 
     return jsonify({

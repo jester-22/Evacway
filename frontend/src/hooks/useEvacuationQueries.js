@@ -97,6 +97,7 @@ export function usePublicOfflineCenters(options = {}) {
   return useQuery({
     queryKey: ["public-offline-centers"],
     queryFn: api.getPublicOfflineCenters,
+    networkMode: "offlineFirst",
     staleTime: 0,
     gcTime: 60 * 60 * 1000,
     ...options,
@@ -169,6 +170,7 @@ export function useHazardZones(options = {}) {
   return useQuery({
     queryKey: queryKeys.hazardZones,
     queryFn: api.getHazardZones,
+    networkMode: "offlineFirst",
     ...options,
   });
 }
@@ -177,6 +179,7 @@ export function useRoadSegments(options = {}) {
   return useQuery({
     queryKey: queryKeys.roadSegments,
     queryFn: api.getRoadSegments,
+    networkMode: "offlineFirst",
     ...options,
   });
 }
@@ -185,6 +188,7 @@ export function usePublicHazardReports(options = {}) {
   return useQuery({
     queryKey: queryKeys.publicHazardReports,
     queryFn: api.getPublicHazardReports,
+    networkMode: "offlineFirst",
     ...options,
   });
 }
@@ -214,6 +218,7 @@ export function usePublicOperationAlert(options = {}) {
 export function useSogodBoundary(options = {}) {
   return useQuery({
     queryKey: queryKeys.sogodBoundary,
+    networkMode: "offlineFirst",
     queryFn: async () => {
       const response = await fetch("/sogod_boundary.geojson");
       if (!response.ok) throw new Error("Failed to load Sogod boundary.");

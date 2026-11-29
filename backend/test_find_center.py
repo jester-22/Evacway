@@ -259,6 +259,22 @@ class FindCenterRouteTests(unittest.TestCase):
         duplicate = self._verify_center()
         self.assertEqual(duplicate.get_json(), {'message': 'No match found.'})
 
+    def test_my_center_lookup_matches_non_head_family_member(self):
+        # Non-head family member (e.g. child/spouse) can also look up their family's center with own name + birthdate
+        db.session.add(Resident(
+            id=11, family_id=1, first_name='Danica', middle_name='Cabanes', last_name='Reyes',
+            is_head_of_family=False, date_of_birth=date(2014, 2, 14),
+        ))
+        db.session.commit()
+        child_full = self._verify_center(full_name='Danica Cabanes Reyes', barangay_id=1, birthdate='2014-02-14')
+        self.assertEqual(child_full.status_code, 200)
+        self.assertEqual(child_full.get_json(), {'center_name': 'North Shelter'})
+        child_short = self._verify_center(full_name='Danica Reyes', barangay_id=1, birthdate='2014-02-14')
+        self.assertEqual(child_short.status_code, 200)
+        self.assertEqual(child_short.get_json(), {'center_name': 'North Shelter'})
+        child_wrong_dob = self._verify_center(full_name='Danica Cabanes Reyes', barangay_id=1, birthdate='2014-02-15')
+        self.assertEqual(child_wrong_dob.get_json(), {'message': 'No match found.'})
+
     def test_find_someone_requires_resident_and_returns_center_name_only(self):
         guest = self.client.post('/api/residents/find-center', json={
             'full_name': 'Maria Santos', 'barangay_id': 1,
@@ -315,8 +331,22 @@ class FindCenterRouteTests(unittest.TestCase):
                 self.assertEqual(response.status_code, expected_status)
                 self.assertNotIn('Maria Santos', response.get_data(as_text=True))
                 if role == 'resident':
+                    self.assertTrue(response.get_json()['assigned'])
                     self.assertEqual(response.get_json()['center_name'], 'North Shelter')
                     self.assertIsNone(response.get_json()['room'])
+
+    def test_my_center_returns_unassigned_status_for_unassigned_resident(self):
+        EvacuationAssignment.query.filter_by(resident_id=self.res_a.id).delete()
+        db.session.commit()
+
+        response = self.client.get('/api/residents/my-center', headers=self.resident_headers)
+        self.assertEqual(response.status_code, 200)
+        body = response.get_json()
+        self.assertFalse(body['assigned'])
+        self.assertIsNone(body['center_name'])
+        self.assertIsNone(body['room'])
+        self.assertFalse(body['is_checked_in'])
+        self.assertIn('not assigned', body['message'].lower())
 
     def test_new_family_defaults_to_searchable_opt_out_model(self):
         default_family = Family(

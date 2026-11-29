@@ -94,24 +94,27 @@ function roomCapacityPayload(data = {}) {
 }
 
 
+async function publicRequest(path) {
+  let response;
+  try {
+    response = await fetch(buildRequestUrl(path), {
+      method: "GET",
+      credentials: "omit",
+      headers: { Accept: "application/json" },
+    });
+  } catch {
+    throw new Error("Couldn't reach the server. Check your connection and try again.");
+  }
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(data.error || data.message || `Request failed (${response.status})`);
+  }
+  return data;
+}
+
+
 export const api = {
-  getPublicOfflineCenters: async () => {
-    let response;
-    try {
-      response = await fetch(buildRequestUrl("/api/public/offline-centers"), {
-        method: "GET",
-        credentials: "omit",
-        headers: { Accept: "application/json" },
-      });
-    } catch {
-      throw new Error("Couldn't reach the server. Check your connection and try again.");
-    }
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) {
-      throw new Error(data.error || data.message || `Request failed (${response.status})`);
-    }
-    return data;
-  },
+  getPublicOfflineCenters: () => publicRequest("/api/public/offline-centers"),
 
   getNonRegisteredEvacuees: (params = {}) => request(`/api/non-registered-evacuees?${new URLSearchParams(params)}`),
   getNonRegisteredGroup: (code, sensitive = false) => request(`/api/non-registered-evacuees/groups/${code}?include_sensitive=${sensitive}`),
@@ -305,7 +308,7 @@ export const api = {
   // -------------------------------------------------------
 
   getHazardZones: () =>
-    request("/api/hazard-zones"),
+    publicRequest("/api/hazard-zones"),
 
 
   // -------------------------------------------------------
@@ -313,7 +316,7 @@ export const api = {
   // -------------------------------------------------------
 
   getRoadSegments: () =>
-    request("/api/road-segments"),
+    publicRequest("/api/road-segments"),
 
   getPublicStatusSummary: () =>
     request("/api/public-status-summary"),
@@ -471,7 +474,7 @@ export const api = {
     ),
 
   getPublicHazardReports: () =>
-    request("/api/hazard-reports/public"),
+    publicRequest("/api/hazard-reports/public"),
 
   validateHazardReport: (
     id,

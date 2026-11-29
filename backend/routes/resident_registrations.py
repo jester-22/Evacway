@@ -29,6 +29,8 @@ from models import (
     StaffNotification,
     SystemLog,
     User,
+    active_assignment_year_filter,
+    get_active_roster_year_id,
     philippines_now,
     utc_now,
 )
@@ -313,8 +315,16 @@ def _resident_match_result(registration):
         ).all()
     }
     candidates = []
+    active_ry_id = get_active_roster_year_id()
+    residents_q = (
+        Resident.query
+        .outerjoin(Family, Resident.family_id == Family.id)
+        .options(joinedload(Resident.family).joinedload(Family.barangay))
+    )
+    if active_ry_id is not None:
+        residents_q = residents_q.filter(active_assignment_year_filter(active_ry_id))
 
-    for resident in Resident.query.options(joinedload(Resident.family).joinedload(Family.barangay)).all():
+    for resident in residents_q.all():
         flags = _match_fields(registration, resident)
         score = (
             (0.55 if flags['name'] else flags['name_similarity'] * 0.55)
@@ -636,8 +646,8 @@ def update_resident_registration(request_id):
     registration.last_name = last_name
     registration.birthdate = birthdate
     registration.barangay = barangay
-    registration.address = address or None
-    registration.contact_number = contact_number or None
+    registration.address = address
+    registration.contact_number = contact_number
     registration.email = email
 
     if registration.status == 'pending_confirmation' and email_changed:
@@ -698,6 +708,14 @@ def approve_resident_registration(request_id):
     resident = db.session.get(Resident, resident_id)
     if not resident:
         return jsonify({'error': 'The selected resident record was not found.'}), 404
+    active_ry_id = get_active_roster_year_id()
+    if (
+        active_ry_id is not None
+        and resident.family is not None
+        and resident.family.roster_year_id is not None
+        and resident.family.roster_year_id != active_ry_id
+    ):
+        return jsonify({'error': 'Cannot link a registration to a resident record from an archived census year.'}), 400
     if User.query.filter_by(resident_id=resident.id).first():
         return jsonify({'error': 'This resident record is already linked to an account.'}), 409
     if ResidentAccount.query.filter_by(resident_id=resident.id).first():
@@ -1220,6 +1238,14 @@ def manual_create_resident_account():
             resident = None
         if not resident:
             return jsonify({'error': 'Selected resident record was not found.'}), 404
+        active_ry_id = get_active_roster_year_id()
+        if (
+            active_ry_id is not None
+            and resident.family is not None
+            and resident.family.roster_year_id is not None
+            and resident.family.roster_year_id != active_ry_id
+        ):
+            return jsonify({'error': 'Cannot link an account to a resident record from an archived census year.'}), 400
         if ResidentAccount.query.filter_by(resident_id=resident.id).first() or User.query.filter_by(resident_id=resident.id).first():
             return jsonify({'error': 'This resident already has an active account.'}), 409
         if ResidentRegistrationRequest.query.filter_by(

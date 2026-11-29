@@ -12,9 +12,13 @@ from models import (
     EvacuationCenterBuilding,
     EvacuationCenterRoom,
     EvacuationAssignment,
+    EvacuationOperation,
+    NonRegisteredEvacuee,
     Family,
     Resident,
     SystemLog,
+    active_assignment_year_filter,
+    get_active_roster_year_id,
     to_utc_iso,
 )
 from geoalchemy2.shape import to_shape, from_shape
@@ -113,20 +117,48 @@ def get_center_buildings(center_id):
 
     room_ids = [room.id for room in active_rooms]
     room_usage_by_id = EvacuationCenterRoom.bulk_capacity_usage(active_rooms)
+    active_ry_id = get_active_roster_year_id()
     occupied_by_room = {}
     if room_ids:
-        occupied_by_room = dict(
+        occ_q = (
             db.session.query(
                 EvacuationAssignment.room_id,
                 func.count(EvacuationAssignment.id),
             )
+            .outerjoin(Resident, Resident.id == EvacuationAssignment.resident_id)
+            .outerjoin(Family, Family.id == Resident.family_id)
             .filter(
                 EvacuationAssignment.room_id.in_(room_ids),
                 EvacuationAssignment.checked_in_at.isnot(None),
             )
-            .group_by(EvacuationAssignment.room_id)
-            .all()
         )
+        if active_ry_id is not None:
+            occ_q = occ_q.filter(active_assignment_year_filter(active_ry_id))
+        occupied_by_room = dict(
+            occ_q.group_by(EvacuationAssignment.room_id).all()
+        )
+        try:
+            walkin_occ_rows = (
+                db.session.query(
+                    NonRegisteredEvacuee.room_id,
+                    func.count(NonRegisteredEvacuee.id),
+                )
+                .join(
+                    EvacuationOperation,
+                    NonRegisteredEvacuee.operation_id == EvacuationOperation.id,
+                )
+                .filter(
+                    NonRegisteredEvacuee.room_id.in_(room_ids),
+                    NonRegisteredEvacuee.departed_at.is_(None),
+                    EvacuationOperation.status == 'active',
+                )
+                .group_by(NonRegisteredEvacuee.room_id)
+                .all()
+            )
+            for r_id, cnt in walkin_occ_rows:
+                occupied_by_room[r_id] = occupied_by_room.get(r_id, 0) + int(cnt or 0)
+        except Exception:
+            db.session.rollback()
     features = []
 
     center_poly = None
@@ -214,7 +246,20 @@ def get_center_buildings(center_id):
             total_occupied += occupied
             full_room_count += int(usage['is_full'])
 
-        if total_people_spaces > 0:
+        b_op_status = str(b.status or "open").strip().lower()
+        if b_op_status == "closed":
+            occ_rate = (total_occupied / total_people_spaces) if total_people_spaces > 0 else 0.0
+            assigned_rate = (total_used_spaces / total_people_spaces) if total_people_spaces > 0 else 0.0
+            status = "Closed"
+            fill_color = "#94a3b8"  # Slate/Gray
+            outline_color = "#64748b"
+        elif b_op_status == "under_repair":
+            occ_rate = (total_occupied / total_people_spaces) if total_people_spaces > 0 else 0.0
+            assigned_rate = (total_used_spaces / total_people_spaces) if total_people_spaces > 0 else 0.0
+            status = "Under repair"
+            fill_color = "#d97706"  # Amber
+            outline_color = "#b45309"
+        elif total_people_spaces > 0:
             occ_rate = total_occupied / total_people_spaces
             assigned_rate = total_used_spaces / total_people_spaces
             if rooms and full_room_count == len(rooms):
@@ -289,8 +334,27 @@ def get_center_buildings(center_id):
             "properties": ({
                 "id": b.id,
                 "name": b.name or f"Building #{b.id}",
-                "status": b.status or "open",
+                "floors": b.floors,
+                "status": status,
+                "operational_status": b.status or "open",
                 "evacuation_center_id": center_id,
+                "center_name": center.name,
+                "room_count": len(rooms),
+                "available_room_count": max(len(rooms) - full_room_count, 0),
+                "capacity": total_people_spaces,
+                "family_slots": total_family_slots,
+                "people_spaces": total_people_spaces,
+                "used_slots": total_used_slots,
+                "used_spaces": total_used_spaces,
+                "available_slots": max(total_family_slots - total_used_slots, 0),
+                "available_spaces": max(total_people_spaces - total_used_spaces, 0),
+                "occupied": total_occupied,
+                "assigned": total_used_spaces,
+                "occupancy_pct": min(100, round(occ_rate * 100)),
+                "assigned_pct": min(100, round(assigned_rate * 100)),
+                "is_fully_assigned": bool(rooms and full_room_count == len(rooms)),
+                "fill_color": fill_color,
+                "outline_color": outline_color,
                 "rooms": rooms_summary,
             } if not is_staff else {
                 "id": b.id,
@@ -750,12 +814,19 @@ def get_building_details(building_id):
             .all()
         }
 
-    # Pre-fetch assignments for this building's rooms
+    # Pre-fetch active-year assignments for this building's rooms
     assignments = []
     if room_ids:
-        assignments = EvacuationAssignment.query.filter(
-            EvacuationAssignment.room_id.in_(room_ids)
-        ).all()
+        active_ry_id = get_active_roster_year_id()
+        assign_q = (
+            EvacuationAssignment.query
+            .outerjoin(Resident, Resident.id == EvacuationAssignment.resident_id)
+            .outerjoin(Family, Family.id == Resident.family_id)
+            .filter(EvacuationAssignment.room_id.in_(room_ids))
+        )
+        if active_ry_id is not None:
+            assign_q = assign_q.filter(active_assignment_year_filter(active_ry_id))
+        assignments = assign_q.all()
 
     # Pre-fetch residents and families for staff or own-household check
     resident_ids = [a.resident_id for a in assignments]
@@ -922,7 +993,14 @@ def get_building_details(building_id):
         min(100, round((total_used_slots / total_family_slots * 100))) if total_family_slots > 0 else 0,
         min(100, round((total_used_spaces / total_people_spaces * 100))) if total_people_spaces > 0 else 0,
     )
-    if rooms and full_room_count == len(rooms):
+    op_status = str(building.status or "open").strip().lower()
+    if op_status == "closed":
+        b_status = "Closed"
+        b_status_color = "#64748b"
+    elif op_status == "under_repair":
+        b_status = "Under repair"
+        b_status_color = "#d97706"
+    elif rooms and full_room_count == len(rooms):
         b_status = "Full"
         b_status_color = "#dc2626"
     elif overall_occ_pct >= 70:
@@ -933,11 +1011,24 @@ def get_building_details(building_id):
         b_status_color = "#16a34a" if total_people_spaces > 0 else "#94a3b8"
 
     if not is_staff:
-        usage_by_room = EvacuationCenterRoom.bulk_capacity_usage(rooms)
         return jsonify({
             "id": building.id,
             "name": building.name or f"Building #{building.id}",
-            "status": building.status or "open",
+            "floors": building.floors,
+            "evacuation_center_id": center.id,
+            "center_name": center.name,
+            "status": b_status,
+            "operational_status": building.status or "open",
+            "room_count": len(rooms),
+            "capacity": total_people_spaces,
+            "family_slots": total_family_slots,
+            "people_spaces": total_people_spaces,
+            "used_slots": total_used_slots,
+            "used_spaces": total_used_spaces,
+            "available_slots": max(total_family_slots - total_used_slots, 0),
+            "available_spaces": max(total_people_spaces - total_used_spaces, 0),
+            "occupied": total_occupied,
+            "assigned": total_used_spaces,
             "rooms": [
                 public_room_payload(
                     room,
@@ -972,6 +1063,7 @@ def get_building_details(building_id):
         "assigned_pct": overall_assigned_pct,
         "is_fully_assigned": bool(rooms and full_room_count == len(rooms)),
         "status": b_status,
+        "operational_status": building.status or "open",
         "status_color": b_status_color,
         "display_label": _format_room_range(rooms, building.name),
         "is_staff_view": is_staff,

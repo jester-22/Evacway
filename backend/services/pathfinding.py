@@ -790,15 +790,22 @@ def get_centers_free_capacity(centers):
         and int(center.capacity or 0) > 0
     ]
     if open_area_centers:
+        from models import Family, Resident, active_assignment_year_filter, get_active_roster_year_id
         open_area_ids = [center.id for center in open_area_centers]
-        assigned_counts = dict(
+        assigned_q = (
             db.session.query(
                 EvacuationAssignment.evacuation_center_id,
                 func.count(EvacuationAssignment.id),
             )
+            .outerjoin(Resident, Resident.id == EvacuationAssignment.resident_id)
+            .outerjoin(Family, Family.id == Resident.family_id)
             .filter(EvacuationAssignment.evacuation_center_id.in_(open_area_ids))
-            .group_by(EvacuationAssignment.evacuation_center_id)
-            .all()
+        )
+        active_ry_id = get_active_roster_year_id()
+        if active_ry_id is not None:
+            assigned_q = assigned_q.filter(active_assignment_year_filter(active_ry_id))
+        assigned_counts = dict(
+            assigned_q.group_by(EvacuationAssignment.evacuation_center_id).all()
         )
         walkin_counts = {}
         try:

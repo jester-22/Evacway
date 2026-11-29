@@ -441,6 +441,88 @@ class RosterCarryOverTests(unittest.TestCase):
         self.assertEqual(login_ok.status_code, 200, login_ok.get_json())
         self.assertEqual(login_ok.get_json()["user"]["resident_id"], new_juan_id)
 
+    def test_active_year_room_capacity_and_lgu_roster_years(self):
+        # Archived 2025 assignments must NOT consume active 2026 room capacity
+        with self.app.app_context():
+            room = EvacuationCenterRoom(
+                evacuation_center_id=1,
+                room_number="Room 101",
+                family_slots=4,
+                people_spaces=20,
+                capacity=20,
+                is_active=True,
+            )
+            db.session.add(room)
+            db.session.flush()
+            # Attach the archived 2025 assignment to this room
+            old_assign = EvacuationAssignment.query.filter_by(resident_id=self.old_head_id).first()
+            old_assign.room_id = room.id
+            db.session.commit()
+
+            usage = EvacuationCenterRoom.bulk_capacity_usage([room])[room.id]
+            self.assertEqual(usage["used_slots"], 0)
+            self.assertEqual(usage["used_spaces"], 0)
+
+            # Now add an active 2026 family assigned to the same room -> counts ONLY the active year
+            fam_2026 = Family(
+                roster_year_id=self.ry_2026_id,
+                barangay_id=1,
+                family_code="FAM-2026-ROOM",
+                head_name="Active Head",
+                member_count=1,
+                evacuation_status="Assigned",
+            )
+            db.session.add(fam_2026)
+            db.session.flush()
+            res_2026 = Resident(
+                family_id=fam_2026.id,
+                first_name="Active",
+                last_name="Head",
+                is_head_of_family=True,
+            )
+            db.session.add(res_2026)
+            db.session.flush()
+            db.session.add(
+                EvacuationAssignment(
+                    resident_id=res_2026.id,
+                    evacuation_center_id=1,
+                    room_id=room.id,
+                )
+            )
+            db.session.commit()
+
+            usage_after = EvacuationCenterRoom.bulk_capacity_usage([room])[room.id]
+            self.assertEqual(usage_after["used_slots"], 1)
+            self.assertEqual(usage_after["used_spaces"], 1)
+
+            # Create an LGU personnel account and verify read-only GET /api/roster-years succeeds
+            lgu = User(
+                name="LGU Staff",
+                email="lgu@example.com",
+                password_hash="x",
+                role="lgu_personnel",
+            )
+            db.session.add(lgu)
+            db.session.commit()
+            lgu_token = create_access_token(
+                identity=str(lgu.id),
+                additional_claims={
+                    "role": "lgu_personnel",
+                    "account_type": "user",
+                    "mfa_verified": True,
+                    "mfa_version": 0,
+                },
+            )
+
+        with patch("routes.families.get_or_create_active_year", side_effect=lambda: RosterYear.query.filter_by(year=2026).first()):
+            resp = self.client.get(
+                "/api/roster-years",
+                headers={"Authorization": f"Bearer {lgu_token}"},
+            )
+            self.assertEqual(resp.status_code, 200, resp.get_json())
+            years = [row["year"] for row in resp.get_json()]
+            self.assertIn(2026, years)
+
 
 if __name__ == "__main__":
     unittest.main()

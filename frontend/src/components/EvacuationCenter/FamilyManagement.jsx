@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { useAuth } from "../../context/AuthContext";
 import {
   AlertTriangle,
   ArrowLeftRight,
@@ -671,6 +672,8 @@ export default function FamilyManagement({
   onScreenChange = null,
 }) {
   const queryClient = useQueryClient();
+  const { user } = useAuth();
+  const isAdmin = user?.role === "admin";
 
   const shouldStartAdd = Boolean(initialStartAdd || startWithAddFamily);
 
@@ -5868,9 +5871,11 @@ export default function FamilyManagement({
                 </p>
               </div>
               <div className="fm-list-card-actions">
-                <Button variant="secondary" onClick={exportFamilies}>
-                  <span>Export CSV</span>
-                </Button>
+                {isAdmin && (
+                  <Button variant="secondary" onClick={exportFamilies}>
+                    <span>Export CSV</span>
+                  </Button>
+                )}
                 <Button variant="primary" onClick={openAddFamilyWizard}>
                   <Plus size={16} strokeWidth={2} aria-hidden="true" />
                   <span>Add Family</span>

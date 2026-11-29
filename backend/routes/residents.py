@@ -2252,6 +2252,10 @@ def list_residents():
             query = query.join(Family.roster_year).filter(RosterYear.year == int(year_filter))
         except (TypeError, ValueError):
             pass
+    else:
+        query = query.outerjoin(RosterYear, RosterYear.id == Family.roster_year_id).filter(
+            db.or_(RosterYear.id.is_(None), RosterYear.is_active.is_(True))
+        )
 
     if barangay_filter:
         normalized_filter = normalize_barangay_name(barangay_filter)
@@ -2344,12 +2348,20 @@ def lookup_my_evacuation_center():
             candidate_query = candidate_query.filter(Family.roster_year_id == active_year.id)
         candidate_families = candidate_query.all()
         for family in candidate_families:
-            if normalize_name(family.head_name) != normalized_name:
-                continue
-            if any(
-                head.is_head_of_family and head.date_of_birth == birthdate
-                for head in family.residents
-            ):
+            member_matched = False
+            for member in family.residents:
+                if member.date_of_birth != birthdate:
+                    continue
+                member_full = normalize_name(member.get_full_name())
+                member_short = normalize_name(f"{member.first_name or ''} {member.last_name or ''}")
+                if (
+                    member_full == normalized_name
+                    or (len(normalized_name.split()) >= 2 and member_short == normalized_name)
+                    or (member.is_head_of_family and normalize_name(family.head_name) == normalized_name)
+                ):
+                    member_matched = True
+                    break
+            if member_matched:
                 matching_families.append(family)
                 if len(matching_families) > 1:
                     break
@@ -2400,11 +2412,35 @@ def get_my_evacuation_center():
     _record_resident_lookup('my_center_self', caller, found=bool(center))
     _apply_lookup_miss_delay('my_center', caller, bool(center))
     if not center:
-        return _no_center_match_response()
+        return jsonify({
+            'assigned': False,
+            'center_name': None,
+            'room': None,
+            'is_checked_in': False,
+            'message': 'You are not assigned to an evacuation center yet.',
+        }), 200
 
     room_payload = public_room_payload(room, is_my_room=True) if room else None
+    if room_payload is not None and room is not None and room.building is not None:
+        room_payload['building_floors'] = room.building.floors
+
+    center_is_mapped = True
+    try:
+        geom_row = db.session.query(EvacuationCenter.geom).filter_by(id=center.id).first()
+        center_is_mapped = bool(geom_row and geom_row[0] is not None)
+    except Exception:
+        db.session.rollback()
+        center_is_mapped = True
+
+    building_is_mapped = None
+    if room is not None and room.building is not None:
+        building_is_mapped = bool(getattr(room.building, 'geom', None) is not None)
+
     return jsonify({
+        'assigned': True,
         'center_name': center.name,
+        'center_is_mapped': center_is_mapped,
+        'building_is_mapped': building_is_mapped,
         'room': room_payload,
         'is_checked_in': bool(assignment and assignment.checked_in_at),
     }), 200
@@ -2474,6 +2510,7 @@ def find_evacuation_center_for_resident():
         for family in families:
             if not any(
                 normalize_name(resident.get_full_name()) == normalized_name
+                or normalize_name(f"{resident.first_name or ''} {resident.last_name or ''}") == normalized_name
                 for resident in family.residents
             ):
                 continue
@@ -2852,8 +2889,13 @@ def autosuggest_residents():
     candidates = []
     seen = set()
 
-    # Query families with barangay preloaded
-    families = Family.query.join(Barangay).options(joinedload(Family.barangay)).all()
+    active_year = get_active_roster_year()
+
+    # Query families with barangay preloaded (scoped to active roster year)
+    fam_q = Family.query.join(Barangay).options(joinedload(Family.barangay))
+    if active_year is not None:
+        fam_q = fam_q.filter(Family.roster_year_id == active_year.id)
+    families = fam_q.all()
     for family in families:
         head_name = (family.head_name or '').strip()
         if not head_name:
@@ -2866,10 +2908,13 @@ def autosuggest_residents():
                 seen.add(key)
                 candidates.append((score, head_name, b_name))
 
-    # Also check individual residents with family and barangay preloaded
-    residents = Resident.query.join(Family).join(Barangay).options(
+    # Also check individual residents with family and barangay preloaded (scoped to active roster year)
+    res_q = Resident.query.join(Family).join(Barangay).options(
         joinedload(Resident.family).joinedload(Family.barangay)
-    ).all()
+    )
+    if active_year is not None:
+        res_q = res_q.filter(Family.roster_year_id == active_year.id)
+    residents = res_q.all()
     for res in residents:
         full_name = (res.get_full_name() or f"{res.first_name} {res.last_name}").strip()
         if not full_name:

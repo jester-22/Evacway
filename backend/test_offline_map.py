@@ -105,7 +105,19 @@ class OfflineMapTests(unittest.TestCase):
         feature = payload["features"][0]
         self.assertEqual(
             set(feature["properties"]),
-            {"id", "name", "is_active", "evacuation_status", "entrances"},
+            {
+                "id",
+                "name",
+                "is_active",
+                "evacuation_status",
+                "center_type",
+                "structure_mode",
+                "capacity",
+                "occupied",
+                "assigned",
+                "barangays",
+                "entrances",
+            },
         )
         self.assertEqual(feature["properties"]["name"], "Sogod Evacuation Center")
         self.assertEqual(feature["properties"]["entrances"], [

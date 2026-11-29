@@ -40,7 +40,9 @@ function getActiveCenterRooms(centerId, rooms) {
 export function getCenterAvailability(centerId, rooms = [], knownPeopleCapacity = null) {
   const matchingRooms = getActiveCenterRooms(centerId, rooms);
   const capacity = getFreeCenterCapacity(centerId, matchingRooms);
-  if (capacity.freeFamilySlots <= 0 || capacity.freePeopleSpaces <= 0) {
+  const slotsExhausted = capacity.freeFamilySlots != null && capacity.freeFamilySlots <= 0;
+  const spacesExhausted = capacity.freePeopleSpaces != null && capacity.freePeopleSpaces <= 0;
+  if (slotsExhausted || spacesExhausted) {
     return { status: "full", freePeopleSpaces: capacity.freePeopleSpaces };
   }
   if (capacity.freeFamilySlots == null || capacity.freePeopleSpaces == null) {

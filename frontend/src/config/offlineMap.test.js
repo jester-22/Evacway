@@ -32,6 +32,11 @@ test("versioned OpenFreeMap URLs are proxied only inside the Sogod range", () =>
     parseOpenFreeMapTileUrl("https://tiles.openfreemap.org/planet/20261115_080022_pt/14/13880/7716.pbf"),
     { zoom: 14, x: 13880, y: 7716 },
   );
+  assert.deepEqual(
+    parseOpenFreeMapTileUrl("https://tiles.openfreemap.org/backup_planet/20261122_124456_pt/14/13880/7716.pbf"),
+    { zoom: 14, x: 13880, y: 7716 },
+  );
+  assert.equal(parseOpenFreeMapTileUrl("https://tiles.openfreemap.org/fonts/Noto%20Sans%20Regular/0-255.pbf"), null);
   assert.equal(parseOpenFreeMapTileUrl("https://tiles.openfreemap.org/planet/14/0/0.pbf"), null);
   assert.equal(parseOpenFreeMapTileUrl("https://tiles.openfreemap.org/planet/15/13880/7716.pbf"), null);
 });

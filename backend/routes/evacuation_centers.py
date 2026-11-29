@@ -27,6 +27,8 @@ from models import (
     EvacuationCheckInRecord,
     NonRegisteredEvacuee,
     ResidentAccount,
+    active_assignment_year_filter,
+    get_active_roster_year_id,
     philippines_now,
     utc_now,
     to_utc_iso,
@@ -106,22 +108,28 @@ def _center_metrics(center):
     total_assigned = 0
     total_occupied = 0
 
+    active_ry_id = get_active_roster_year_id()
     center_filter = or_(
         EvacuationAssignment.evacuation_center_id == center.id,
         EvacuationAssignment.room_id.in_(room_ids) if room_ids else False
     )
-    totals_row = (
+    totals_q = (
         db.session.query(
             func.count(EvacuationAssignment.id).label("assigned"),
             func.count(EvacuationAssignment.checked_in_at).label("occupied"),
         )
+        .select_from(EvacuationAssignment)
+        .outerjoin(Resident, Resident.id == EvacuationAssignment.resident_id)
+        .outerjoin(Family, Family.id == Resident.family_id)
         .filter(center_filter)
-        .first()
     )
+    if active_ry_id is not None:
+        totals_q = totals_q.filter(active_assignment_year_filter(active_ry_id))
+    totals_row = totals_q.first()
     total_assigned = int((totals_row.assigned if totals_row else 0) or 0)
     total_occupied = int((totals_row.occupied if totals_row else 0) or 0)
 
-    total_assigned_households = (
+    assigned_hh_q = (
         db.session.query(func.count(func.distinct(Family.id)))
         .select_from(EvacuationAssignment)
         .join(
@@ -133,9 +141,12 @@ def _center_metrics(center):
             Family.id == Resident.family_id
         )
         .filter(center_filter)
-        .scalar() or 0
     )
-    total_arrived_households = (
+    if active_ry_id is not None:
+        assigned_hh_q = assigned_hh_q.filter(active_assignment_year_filter(active_ry_id))
+    total_assigned_households = assigned_hh_q.scalar() or 0
+
+    arrived_hh_q = (
         db.session.query(func.count(func.distinct(Family.id)))
         .select_from(EvacuationAssignment)
         .join(
@@ -150,10 +161,12 @@ def _center_metrics(center):
             center_filter,
             EvacuationAssignment.checked_in_at.isnot(None),
         )
-        .scalar() or 0
     )
+    if active_ry_id is not None:
+        arrived_hh_q = arrived_hh_q.filter(active_assignment_year_filter(active_ry_id))
+    total_arrived_households = arrived_hh_q.scalar() or 0
 
-    assignment_rows = (
+    assignment_rows_q = (
         db.session.query(
             Family.barangay_id,
             func.count(EvacuationAssignment.id),
@@ -169,9 +182,10 @@ def _center_metrics(center):
             Family.id == Resident.family_id
         )
         .filter(center_filter)
-        .group_by(Family.barangay_id)
-        .all()
     )
+    if active_ry_id is not None:
+        assignment_rows_q = assignment_rows_q.filter(active_assignment_year_filter(active_ry_id))
+    assignment_rows = assignment_rows_q.group_by(Family.barangay_id).all()
     assigned_by_barangay = {
         barangay_id: assigned_count
         for barangay_id, assigned_count, _, _ in assignment_rows
@@ -189,7 +203,7 @@ def _center_metrics(center):
     }
 
     if room_ids:
-        room_barangay_rows = (
+        room_barangay_q = (
             db.session.query(
                 EvacuationAssignment.room_id,
                 Family.barangay_id
@@ -206,9 +220,10 @@ def _center_metrics(center):
                 EvacuationAssignment.room_id.in_(room_ids),
                 Family.barangay_id.isnot(None)
             )
-            .distinct()
-            .all()
         )
+        if active_ry_id is not None:
+            room_barangay_q = room_barangay_q.filter(active_assignment_year_filter(active_ry_id))
+        room_barangay_rows = room_barangay_q.distinct().all()
         for rid, bid in room_barangay_rows:
             rooms_by_barangay.setdefault(bid, set()).add(rid)
 
@@ -240,14 +255,13 @@ def _center_metrics(center):
     linked_barangay_ids = [item["id"] for item in linked_barangays]
     average_household_size = None
     if linked_barangay_ids:
-        average_household_size = (
-            db.session.query(func.avg(Family.member_count))
-            .filter(
-                Family.barangay_id.in_(linked_barangay_ids),
-                Family.member_count > 0,
-            )
-            .scalar()
+        avg_hh_q = db.session.query(func.avg(Family.member_count)).filter(
+            Family.barangay_id.in_(linked_barangay_ids),
+            Family.member_count > 0,
         )
+        if active_ry_id is not None:
+            avg_hh_q = avg_hh_q.filter(active_assignment_year_filter(active_ry_id))
+        average_household_size = avg_hh_q.scalar()
     # If no registered household sizes exist in the served barangays, fall
     # back to the actual average size of households already assigned here.
     if average_household_size is None and total_assigned_households > 0:
@@ -400,11 +414,12 @@ def _bulk_center_metrics(centers):
         buildings_by_center[bld.evacuation_center_id].append(bld)
 
     # 3. Single lightweight tuple query for all assignments touching any center or room
+    active_ry_id = get_active_roster_year_id()
     assignment_filter = or_(
         EvacuationAssignment.evacuation_center_id.in_(center_ids),
         EvacuationAssignment.room_id.in_(all_room_ids) if all_room_ids else False,
     )
-    assignment_tuples = (
+    assignment_tuples_q = (
         db.session.query(
             EvacuationAssignment.evacuation_center_id,
             EvacuationAssignment.room_id,
@@ -416,8 +431,10 @@ def _bulk_center_metrics(centers):
         .outerjoin(Resident, Resident.id == EvacuationAssignment.resident_id)
         .outerjoin(Family, Family.id == Resident.family_id)
         .filter(assignment_filter)
-        .all()
     )
+    if active_ry_id is not None:
+        assignment_tuples_q = assignment_tuples_q.filter(active_assignment_year_filter(active_ry_id))
+    assignment_tuples = assignment_tuples_q.all()
 
     total_assigned_map = defaultdict(int)
     total_occupied_map = defaultdict(int)
@@ -469,7 +486,7 @@ def _bulk_center_metrics(centers):
     }
     hh_stats_by_brgy = {}
     if all_linked_brgy_ids:
-        hh_rows = (
+        hh_rows_q = (
             db.session.query(
                 Family.barangay_id,
                 func.sum(Family.member_count),
@@ -479,9 +496,10 @@ def _bulk_center_metrics(centers):
                 Family.barangay_id.in_(all_linked_brgy_ids),
                 Family.member_count > 0,
             )
-            .group_by(Family.barangay_id)
-            .all()
         )
+        if active_ry_id is not None:
+            hh_rows_q = hh_rows_q.filter(active_assignment_year_filter(active_ry_id))
+        hh_rows = hh_rows_q.group_by(Family.barangay_id).all()
         for bid, member_sum, fam_count in hh_rows:
             hh_stats_by_brgy[bid] = (int(member_sum or 0), int(fam_count or 0))
 
@@ -498,18 +516,29 @@ def _bulk_center_metrics(centers):
                 room_walkin_rows = (
                     db.session.query(
                         NonRegisteredEvacuee.room_id,
-                        func.count(func.distinct(NonRegisteredEvacuee.group_code)),
+                        NonRegisteredEvacuee.group_code,
                         func.count(NonRegisteredEvacuee.id),
+                    )
+                    .join(
+                        EvacuationOperation,
+                        NonRegisteredEvacuee.operation_id == EvacuationOperation.id,
                     )
                     .filter(
                         NonRegisteredEvacuee.room_id.in_(all_room_ids),
                         NonRegisteredEvacuee.departed_at.is_(None),
+                        EvacuationOperation.status == 'active',
                     )
-                    .group_by(NonRegisteredEvacuee.room_id)
+                    .group_by(NonRegisteredEvacuee.room_id, NonRegisteredEvacuee.group_code)
                     .all()
                 )
-                for rid, w_slots, w_spaces in room_walkin_rows:
-                    walkin_by_room[rid] = (int(w_slots or 0), int(w_spaces or 0))
+                for rid, _group_code, cnt in room_walkin_rows:
+                    count_int = int(cnt or 0)
+                    prev_slots, prev_spaces = walkin_by_room.get(rid, (0, 0))
+                    # Solo walk-ins consume people_spaces only; multi-person groups consume a family_slot
+                    walkin_by_room[rid] = (
+                        prev_slots + (1 if count_int > 1 else 0),
+                        prev_spaces + count_int,
+                    )
             except Exception:
                 db.session.rollback()
 
@@ -774,21 +803,27 @@ def validate_center_type_change(center, new_type, current_type=None):
         evacuation_center_id=center.id, is_active=True
     ).count()
 
+    active_ry_id = get_active_roster_year_id()
+
     # Count households assigned through rooms (campus/private_property)
-    room_assigned_families = db.session.query(func.count(func.distinct(Family.id))) \
+    room_assigned_q = db.session.query(func.count(func.distinct(Family.id))) \
         .join(Resident, Resident.family_id == Family.id) \
         .join(EvacuationAssignment, EvacuationAssignment.resident_id == Resident.id) \
         .join(EvacuationCenterRoom, EvacuationCenterRoom.id == EvacuationAssignment.room_id) \
-        .filter(EvacuationCenterRoom.evacuation_center_id == center.id) \
-        .scalar() or 0
+        .filter(EvacuationCenterRoom.evacuation_center_id == center.id)
+    if active_ry_id is not None:
+        room_assigned_q = room_assigned_q.filter(active_assignment_year_filter(active_ry_id))
+    room_assigned_families = room_assigned_q.scalar() or 0
 
     # Count households assigned directly to center (open_area)
-    venue_assigned_families = db.session.query(func.count(func.distinct(Family.id))) \
+    venue_assigned_q = db.session.query(func.count(func.distinct(Family.id))) \
         .join(Resident, Resident.family_id == Family.id) \
         .join(EvacuationAssignment, EvacuationAssignment.resident_id == Resident.id) \
         .filter(EvacuationAssignment.evacuation_center_id == center.id) \
-        .filter(EvacuationAssignment.room_id.is_(None)) \
-        .scalar() or 0
+        .filter(EvacuationAssignment.room_id.is_(None))
+    if active_ry_id is not None:
+        venue_assigned_q = venue_assigned_q.filter(active_assignment_year_filter(active_ry_id))
+    venue_assigned_families = venue_assigned_q.scalar() or 0
 
     # Build code -> structure_mode map from database CenterTypes + fallback defaults
     type_structures = {
@@ -1473,6 +1508,9 @@ def get_public_offline_centers():
         .order_by(EvacuationCenter.name.asc())
         .all()
     )
+    real_centers = [c for c in centers if isinstance(c, EvacuationCenter)]
+    metrics_by_center = _bulk_center_metrics(real_centers) if real_centers else {}
+
     features = []
     for center in centers:
         try:
@@ -1495,6 +1533,19 @@ def get_public_offline_centers():
                 ]
             except (TypeError, ValueError):
                 entrances = []
+
+        metrics = metrics_by_center.get(center.id) or {}
+        center_type = getattr(center, "center_type", None) or "campus"
+        structure_mode = getattr(center, "structure_mode", None) or "buildings_and_rooms"
+        capacity = int(metrics.get("capacity") if "capacity" in metrics else (getattr(center, "capacity", 0) or 0))
+        occupied = int(metrics.get("occupied") or 0)
+        assigned = int(metrics.get("assigned") or 0)
+        public_barangays = [
+            {"id": b["id"], "name": b["name"]}
+            for b in (metrics.get("barangays") or [])
+            if isinstance(b, dict) and b.get("id") is not None and b.get("name")
+        ]
+
         features.append({
             "type": "Feature",
             "id": center.id,
@@ -1504,6 +1555,12 @@ def get_public_offline_centers():
                 "name": center.name,
                 "is_active": True,
                 "evacuation_status": (center.evacuation_status or "standby").lower(),
+                "center_type": center_type,
+                "structure_mode": structure_mode,
+                "capacity": capacity,
+                "occupied": occupied,
+                "assigned": assigned,
+                "barangays": public_barangays,
                 "entrances": entrances,
             },
         })
@@ -1572,22 +1629,27 @@ def get_evacuation_center_details(center_id):
 
     room_ids = [room.id for room in rooms]
     usage_by_room = EvacuationCenterRoom.bulk_capacity_usage(rooms)
+    active_ry_id = get_active_roster_year_id()
     counts_by_room = {}
     barangay_by_room = {}
     if room_ids:
-        for r_id, assigned_cnt, occupied_cnt in (
+        counts_q = (
             db.session.query(
                 EvacuationAssignment.room_id,
                 func.count(EvacuationAssignment.id),
                 func.count(EvacuationAssignment.checked_in_at),
             )
+            .select_from(EvacuationAssignment)
+            .outerjoin(Resident, EvacuationAssignment.resident_id == Resident.id)
+            .outerjoin(Family, Resident.family_id == Family.id)
             .filter(EvacuationAssignment.room_id.in_(room_ids))
-            .group_by(EvacuationAssignment.room_id)
-            .all()
-        ):
+        )
+        if active_ry_id is not None:
+            counts_q = counts_q.filter(active_assignment_year_filter(active_ry_id))
+        for r_id, assigned_cnt, occupied_cnt in counts_q.group_by(EvacuationAssignment.room_id).all():
             counts_by_room[r_id] = (int(assigned_cnt or 0), int(occupied_cnt or 0))
 
-        for r_id, b_id in (
+        brgy_room_q = (
             db.session.query(
                 EvacuationAssignment.room_id,
                 func.min(Family.barangay_id),
@@ -1595,9 +1657,10 @@ def get_evacuation_center_details(center_id):
             .join(Resident, EvacuationAssignment.resident_id == Resident.id)
             .join(Family, Resident.family_id == Family.id)
             .filter(EvacuationAssignment.room_id.in_(room_ids))
-            .group_by(EvacuationAssignment.room_id)
-            .all()
-        ):
+        )
+        if active_ry_id is not None:
+            brgy_room_q = brgy_room_q.filter(active_assignment_year_filter(active_ry_id))
+        for r_id, b_id in brgy_room_q.group_by(EvacuationAssignment.room_id).all():
             if b_id is not None:
                 barangay_by_room[r_id] = b_id
 
@@ -1628,7 +1691,7 @@ def get_evacuation_center_details(center_id):
         EvacuationAssignment.evacuation_center_id == center_id,
         EvacuationCenterRoom.evacuation_center_id == center_id
     )
-    assigned_families_query = (
+    assigned_families_q = (
         db.session.query(
             Family.id,
             Family.family_code,
@@ -1649,6 +1712,11 @@ def get_evacuation_center_details(center_id):
         .outerjoin(EvacuationCenterRoom, EvacuationAssignment.room_id == EvacuationCenterRoom.id)
         .outerjoin(EvacuationCenterBuilding, EvacuationCenterRoom.building_id == EvacuationCenterBuilding.id)
         .filter(center_assignment_filter)
+    )
+    if active_ry_id is not None:
+        assigned_families_q = assigned_families_q.filter(active_assignment_year_filter(active_ry_id))
+    assigned_families_query = (
+        assigned_families_q
         .group_by(
             Family.id,
             Family.family_code,
@@ -1667,13 +1735,16 @@ def get_evacuation_center_details(center_id):
 
     # Precompute special-needs chips per (family_id, room_id) from assigned residents
     special_needs_by_family_room = defaultdict(list)
-    assigned_residents_rows = (
+    assigned_residents_q = (
         db.session.query(Resident, EvacuationAssignment.room_id)
         .join(EvacuationAssignment, EvacuationAssignment.resident_id == Resident.id)
+        .outerjoin(Family, Resident.family_id == Family.id)
         .outerjoin(EvacuationCenterRoom, EvacuationAssignment.room_id == EvacuationCenterRoom.id)
         .filter(center_assignment_filter)
-        .all()
     )
+    if active_ry_id is not None:
+        assigned_residents_q = assigned_residents_q.filter(active_assignment_year_filter(active_ry_id))
+    assigned_residents_rows = assigned_residents_q.all()
     today = date.today()
     for res, r_id in assigned_residents_rows:
         if not res.family_id:
@@ -2252,8 +2323,12 @@ def toggle_center_active(center_id):
 
     # Check for active assignments or present walk-ins before deactivating
     if center.is_active:
-        active_assignments = (
+        active_ry_id = get_active_roster_year_id()
+        active_assignments_q = (
             db.session.query(func.count(EvacuationAssignment.id))
+            .select_from(EvacuationAssignment)
+            .outerjoin(Resident, EvacuationAssignment.resident_id == Resident.id)
+            .outerjoin(Family, Resident.family_id == Family.id)
             .outerjoin(EvacuationCenterRoom, EvacuationAssignment.room_id == EvacuationCenterRoom.id)
             .filter(
                 or_(
@@ -2261,8 +2336,10 @@ def toggle_center_active(center_id):
                     EvacuationCenterRoom.evacuation_center_id == center.id,
                 )
             )
-            .scalar() or 0
         )
+        if active_ry_id is not None:
+            active_assignments_q = active_assignments_q.filter(active_assignment_year_filter(active_ry_id))
+        active_assignments = active_assignments_q.scalar() or 0
         if active_assignments > 0:
             return jsonify({
                 "error": f"Cannot deactivate evacuation center with {active_assignments} assigned resident(s). Please move or unassign families first."
@@ -2299,15 +2376,21 @@ def delete_evacuation_center(center_id):
     center = EvacuationCenter.query.get_or_404(center_id)
 
     # Check for active assignments
-    active_assignments = (
+    active_ry_id = get_active_roster_year_id()
+    active_assignments_q = (
         db.session.query(func.count(EvacuationAssignment.id))
+        .select_from(EvacuationAssignment)
+        .outerjoin(Resident, EvacuationAssignment.resident_id == Resident.id)
+        .outerjoin(Family, Resident.family_id == Family.id)
         .outerjoin(EvacuationCenterRoom, EvacuationAssignment.room_id == EvacuationCenterRoom.id)
         .filter(or_(
             EvacuationAssignment.evacuation_center_id == center.id,
             EvacuationCenterRoom.evacuation_center_id == center.id
         ))
-        .scalar() or 0
     )
+    if active_ry_id is not None:
+        active_assignments_q = active_assignments_q.filter(active_assignment_year_filter(active_ry_id))
+    active_assignments = active_assignments_q.scalar() or 0
     building_count = EvacuationCenterBuilding.query.filter_by(
         evacuation_center_id=center.id
     ).count()
@@ -2351,18 +2434,23 @@ def delete_evacuation_center(center_id):
 def get_center_available_families(center_id):
     center = EvacuationCenter.query.get_or_404(center_id)
 
-    assigned_family_ids = (
+    active_ry_id = get_active_roster_year_id()
+    assigned_family_q = (
         db.session.query(Resident.family_id)
         .join(EvacuationAssignment, EvacuationAssignment.resident_id == Resident.id)
+        .join(Family, Family.id == Resident.family_id)
         .filter(Resident.family_id.is_not(None))
-        .distinct()
-        .all()
     )
+    if active_ry_id is not None:
+        assigned_family_q = assigned_family_q.filter(active_assignment_year_filter(active_ry_id))
+    assigned_family_ids = assigned_family_q.distinct().all()
     assigned_ids = [row[0] for row in assigned_family_ids]
 
     linked_barangay_ids = [link.barangay_id for link in center.barangay_links] if center.barangay_links else []
 
     query = Family.query
+    if active_ry_id is not None:
+        query = query.filter(active_assignment_year_filter(active_ry_id))
     if linked_barangay_ids:
         query = query.filter(Family.barangay_id.in_(linked_barangay_ids))
     if assigned_ids:
@@ -2874,18 +2962,24 @@ def _get_checkin_dataset(center_id_param=None, search_query='', status_filter='a
     if target_op and target_op.status == 'concluded':
         is_historical = True
 
+    active_ry_id = get_active_roster_year_id()
     resolved_center_id = func.coalesce(
         EvacuationAssignment.evacuation_center_id,
         EvacuationCenterRoom.evacuation_center_id,
     )
-    center_assigned_totals = dict(
+    center_assigned_q = (
         db.session.query(
             resolved_center_id,
             func.count(EvacuationAssignment.id)
         )
+        .select_from(EvacuationAssignment)
+        .outerjoin(Resident, EvacuationAssignment.resident_id == Resident.id)
+        .outerjoin(Family, Resident.family_id == Family.id)
         .outerjoin(EvacuationCenterRoom, EvacuationAssignment.room_id == EvacuationCenterRoom.id)
-        .group_by(resolved_center_id).all()
     )
+    if active_ry_id is not None:
+        center_assigned_q = center_assigned_q.filter(active_assignment_year_filter(active_ry_id))
+    center_assigned_totals = dict(center_assigned_q.group_by(resolved_center_id).all())
 
     if is_historical and target_op:
         hist_checked_by_center = dict(
@@ -2899,15 +2993,20 @@ def _get_checkin_dataset(center_id_param=None, search_query='', status_filter='a
         )
         center_checked_totals = hist_checked_by_center
     else:
-        center_checked_totals = dict(
+        center_checked_q = (
             db.session.query(
                 resolved_center_id,
                 func.count(EvacuationAssignment.id)
             )
+            .select_from(EvacuationAssignment)
+            .outerjoin(Resident, EvacuationAssignment.resident_id == Resident.id)
+            .outerjoin(Family, Resident.family_id == Family.id)
             .outerjoin(EvacuationCenterRoom, EvacuationAssignment.room_id == EvacuationCenterRoom.id)
             .filter(EvacuationAssignment.checked_in_at.isnot(None))
-            .group_by(resolved_center_id).all()
         )
+        if active_ry_id is not None:
+            center_checked_q = center_checked_q.filter(active_assignment_year_filter(active_ry_id))
+        center_checked_totals = dict(center_checked_q.group_by(resolved_center_id).all())
 
     now = philippines_now()
     centers_summary = []
@@ -3103,6 +3202,8 @@ def _get_checkin_dataset(center_id_param=None, search_query='', status_filter='a
         .outerjoin(CenterType, EvacuationCenter.center_type_id == CenterType.id)
     )
 
+    if active_ry_id is not None:
+        assigned_query = assigned_query.filter(active_assignment_year_filter(active_ry_id))
     if base_filter:
         assigned_query = assigned_query.filter(*base_filter)
 
@@ -3538,11 +3639,16 @@ def manage_evacuation_schedule():
     def _snapshot_active_checkins_to_operation(operation):
         if not operation or not operation.id:
             return
-        checked_assignments = (
+        active_ry_id = get_active_roster_year_id()
+        checked_q = (
             EvacuationAssignment.query
+            .outerjoin(Resident, EvacuationAssignment.resident_id == Resident.id)
+            .outerjoin(Family, Resident.family_id == Family.id)
             .filter(EvacuationAssignment.checked_in_at.isnot(None))
-            .all()
         )
+        if active_ry_id is not None:
+            checked_q = checked_q.filter(active_assignment_year_filter(active_ry_id))
+        checked_assignments = checked_q.all()
         if not checked_assignments:
             return
         existing_recs = {
@@ -3652,6 +3758,26 @@ def manage_evacuation_schedule():
             db.session.add(archived_op)
             db.session.flush()
             _snapshot_active_checkins_to_operation(archived_op)
+
+        # Clear live check-in timestamps for concluded center(s) so dashboards/details show 0 on-site
+        if str(center_id_target).strip() == 'all':
+            EvacuationAssignment.query.filter(
+                EvacuationAssignment.checked_in_at.isnot(None)
+            ).update({EvacuationAssignment.checked_in_at: None}, synchronize_session=False)
+        else:
+            target_cids = [t.id for t in targets]
+            target_room_ids = [
+                rid for (rid,) in db.session.query(EvacuationCenterRoom.id)
+                .filter(EvacuationCenterRoom.evacuation_center_id.in_(target_cids))
+                .all()
+            ]
+            EvacuationAssignment.query.filter(
+                EvacuationAssignment.checked_in_at.isnot(None),
+                or_(
+                    EvacuationAssignment.evacuation_center_id.in_(target_cids),
+                    EvacuationAssignment.room_id.in_(target_room_ids) if target_room_ids else False,
+                ),
+            ).update({EvacuationAssignment.checked_in_at: None}, synchronize_session=False)
     elif parsed_date:
         if non_concluded_ops:
             target_op = non_concluded_ops[0]

@@ -35,6 +35,8 @@ from models import (
     BuildingMaterial,
     SystemLog,
     RosterYear,
+    active_assignment_year_filter,
+    get_active_roster_year_id,
     philippines_now,
     to_utc_iso,
 )
@@ -2554,15 +2556,21 @@ def add_family():
         else:
             if assign_structure_mode != 'open_area':
                 return jsonify({'error': 'Selected evacuation center requires a room assignment'}), 400
-            current_center_assigned = (
+            active_ry_id = get_active_roster_year_id()
+            center_assigned_q = (
                 db.session.query(func.count(EvacuationAssignment.id))
+                .select_from(EvacuationAssignment)
+                .outerjoin(Resident, EvacuationAssignment.resident_id == Resident.id)
+                .outerjoin(Family, Resident.family_id == Family.id)
                 .outerjoin(EvacuationCenterRoom, EvacuationAssignment.room_id == EvacuationCenterRoom.id)
                 .filter(or_(
                     EvacuationAssignment.evacuation_center_id == assignment_center.id,
                     EvacuationCenterRoom.evacuation_center_id == assignment_center.id
                 ))
-                .scalar() or 0
             )
+            if active_ry_id is not None:
+                center_assigned_q = center_assigned_q.filter(active_assignment_year_filter(active_ry_id))
+            current_center_assigned = center_assigned_q.scalar() or 0
             effective_cap = assignment_center.capacity or 0
             if effective_cap <= 0 or current_center_assigned + len(parsed_members) + 1 > effective_cap:
                 return jsonify({
@@ -3165,15 +3173,21 @@ def assign_family(family_id):
             }), 400
     else:
         # Direct center assignment (open_area)
-        current_center_assigned = (
+        active_ry_id = get_active_roster_year_id()
+        center_assigned_q = (
             db.session.query(func.count(EvacuationAssignment.id))
+            .select_from(EvacuationAssignment)
+            .outerjoin(Resident, EvacuationAssignment.resident_id == Resident.id)
+            .outerjoin(Family, Resident.family_id == Family.id)
             .outerjoin(EvacuationCenterRoom, EvacuationAssignment.room_id == EvacuationCenterRoom.id)
             .filter(or_(
                 EvacuationAssignment.evacuation_center_id == center.id,
                 EvacuationCenterRoom.evacuation_center_id == center.id
             ))
-            .scalar() or 0
         )
+        if active_ry_id is not None:
+            center_assigned_q = center_assigned_q.filter(active_assignment_year_filter(active_ry_id))
+        current_center_assigned = center_assigned_q.scalar() or 0
         effective_cap = center.capacity or 0
         if effective_cap <= 0 or current_center_assigned + needed_spaces > effective_cap:
             remaining = max(effective_cap - current_center_assigned, 0)
@@ -3315,15 +3329,21 @@ def move_family(family_id):
                 "needed_spaces": members_count,
             }), 400
     else:
-        target_occupancy = (
+        active_ry_id = get_active_roster_year_id()
+        target_occ_q = (
             db.session.query(func.count(EvacuationAssignment.id))
+            .select_from(EvacuationAssignment)
+            .outerjoin(Resident, EvacuationAssignment.resident_id == Resident.id)
+            .outerjoin(Family, Resident.family_id == Family.id)
             .outerjoin(EvacuationCenterRoom, EvacuationAssignment.room_id == EvacuationCenterRoom.id)
             .filter(or_(
                 EvacuationAssignment.evacuation_center_id == target_center.id,
                 EvacuationCenterRoom.evacuation_center_id == target_center.id
             ))
-            .scalar() or 0
         )
+        if active_ry_id is not None:
+            target_occ_q = target_occ_q.filter(active_assignment_year_filter(active_ry_id))
+        target_occupancy = target_occ_q.scalar() or 0
         effective_cap = target_center.capacity or 0
         if effective_cap <= 0 or target_occupancy + members_count > effective_cap:
             remaining = max(effective_cap - target_occupancy, 0)
@@ -3555,11 +3575,11 @@ def delete_family(family_id):
 
 
 # =========================================================
-# GET ROSTER YEARS (ADMIN-ONLY)
+# GET ROSTER YEARS (STAFF READ-ONLY)
 # =========================================================
 @families_bp.route('/api/roster-years', methods=['GET'])
 @jwt_required()
-@role_required('admin')
+@role_required('admin', 'lgu_personnel')
 def get_roster_years():
     get_or_create_active_year()
 

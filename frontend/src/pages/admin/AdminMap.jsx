@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { appAlert, appConfirm } from "../../utils/appDialog";
+import { resolveCenterStructureMode } from "../../components/EvacuationCenter/utils";
 import {
   Maximize2,
   Minimize2,
@@ -1146,12 +1147,20 @@ export default function AdminMap() {
 
   const handleStartEditBuilding = (b) => {
     const props = b.properties || b;
+    const rawOperationalStatus = String(
+      props.operational_status || props.status || ""
+    ).toLowerCase();
+    const validOperationalStatus = ["open", "closed", "under_repair"].includes(
+      rawOperationalStatus
+    )
+      ? rawOperationalStatus
+      : "open";
     setEditingBuilding(b);
     setEditingBuildingForm({
       name: props.name || "",
       max_rooms: props.max_rooms != null ? Number(props.max_rooms) : null,
       floors: props.floors != null ? Number(props.floors) : null,
-      status: props.status || "open",
+      status: validOperationalStatus,
       notes: props.notes || "",
     });
     setEditBuildingModalOpen(true);
@@ -1507,7 +1516,7 @@ export default function AdminMap() {
         await invalidateEvacuationQueries(queryClient);
         await refetchBuildings();
 
-        const createdId = created?.id || created?.data?.id;
+        const createdId = created?.building?.id || created?.id || created?.data?.id;
         if (createdId) {
           setSelectedBuildingId(createdId);
         }
@@ -2533,7 +2542,7 @@ export default function AdminMap() {
     }
 
     const centerType = props.center_type || "campus";
-    const isVenueOrHouse = centerType !== "campus";
+    const isVenueOrHouse = resolveCenterStructureMode(props) !== "buildings_and_rooms";
     const typeNames = {
       campus: "Campus",
       single_venue: "Single venue",
@@ -2804,7 +2813,7 @@ export default function AdminMap() {
                 <FontAwesomeIcon icon={faArrowUpRightFromSquare} />
                 <span>View details</span>
               </button>
-              {canManageRooms && (!props.center_type || props.center_type === "campus") && (
+              {canManageRooms && resolveCenterStructureMode(props) === "buildings_and_rooms" && (
                 <>
                   <button
                     type="button"
@@ -2857,7 +2866,7 @@ export default function AdminMap() {
                 <FontAwesomeIcon icon={faArrowUpRightFromSquare} />
                 <span>View details</span>
               </button>
-              {canManageRooms && (!props.center_type || props.center_type === "campus") && (
+              {canManageRooms && resolveCenterStructureMode(props) === "buildings_and_rooms" && (
                 <>
                   <button
                     type="button"

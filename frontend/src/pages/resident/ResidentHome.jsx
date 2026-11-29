@@ -91,7 +91,6 @@ import {
   faCircleQuestion,
   faSpinner,
   faHouseFlag,
-  faDownload,
   faLayerGroup,
 } from "@fortawesome/free-solid-svg-icons";
 
@@ -104,7 +103,6 @@ import { LoginDialog, ResidentSignUpDialog } from "../../components/AuthModals/A
 import {
   buildOfflineTileUrl,
   getBasemapStyleUrl,
-  getOfflineMapDownloadProgress,
   getSogodOfflineTileCoordinates,
   OFFLINE_MAP_MAX_BYTES,
   OPENFREEMAP_ALTERNATE_STYLE_URL,
@@ -386,27 +384,24 @@ function ensureArrowImage(map) {
   }
 }
 
-function createNavigationArrowMarker(heading = 0) {
+function createNavigationArrowMarker() {
   const container = document.createElement("div");
   container.className = "nav-user-marker";
 
-  // Slow pulsing ring expanding and fading every 1.5-2s
+  // Soft pulsing ring centered at the pin tip
   const pulseRing = document.createElement("div");
   pulseRing.className = "nav-user-pulse-ring";
   pulseRing.setAttribute("aria-hidden", "true");
   container.appendChild(pulseRing);
 
-  const disc = document.createElement("div");
-  disc.className = "nav-user-arrow-disc";
-  disc.style.transform = `rotate(${heading || 0}deg)`;
+  const pinImg = document.createElement("img");
+  pinImg.src = "/mylocation.png";
+  pinImg.alt = "";
+  pinImg.className = "nav-user-pin-img";
+  pinImg.draggable = false;
+  pinImg.setAttribute("aria-hidden", "true");
 
-  disc.innerHTML = `
-    <svg viewBox="0 0 24 24" class="nav-arrow-svg" aria-hidden="true">
-      <path d="M12 3L4 19l1.5 1.2L12 16.5l6.5 3.7L20 19z" fill="#ffffff" />
-    </svg>
-  `;
-
-  container.appendChild(disc);
+  container.appendChild(pinImg);
   return container;
 }
 
@@ -1457,6 +1452,7 @@ const ResidentHome = () => {
   const handleLogout = () => {
     logout();
     setMyCenter(null);
+    setMyCenterStatus("idle");
     setReportConfirmation("Signed out successfully.");
     setTimeout(() => setReportConfirmation(""), 3500);
   };
@@ -1593,14 +1589,27 @@ const ResidentHome = () => {
   const calculatedRouteAvailability = route?.evacuation_center?.id != null
     ? getCenterAvailability(route.evacuation_center.id, rooms, route.evacuation_center.capacity)
     : { status: "unavailable", freePeopleSpaces: null };
-  const serverFreeSlots = Number(route?.evacuation_center?.free_family_slots);
-  const serverFreePeople = Number(route?.evacuation_center?.free_people_spaces);
-  const hasServerCapacity = Number.isFinite(serverFreeSlots) && Number.isFinite(serverFreePeople);
+  const rawServerSlots = route?.evacuation_center?.free_family_slots;
+  const rawServerPeople = route?.evacuation_center?.free_people_spaces;
+  const serverFreeSlots = rawServerSlots != null && rawServerSlots !== "" ? Number(rawServerSlots) : null;
+  const serverFreePeople = rawServerPeople != null && rawServerPeople !== "" ? Number(rawServerPeople) : null;
+  const hasServerCapacity =
+    serverFreeSlots !== null
+    && serverFreePeople !== null
+    && Number.isFinite(serverFreeSlots)
+    && Number.isFinite(serverFreePeople);
+  const serverTotalCap = Number(route?.evacuation_center?.capacity);
+  const serverUsageRatio =
+    hasServerCapacity && Number.isFinite(serverTotalCap) && serverTotalCap > 0
+      ? (serverTotalCap - serverFreePeople) / serverTotalCap
+      : 0;
   const routeAvailability = hasServerCapacity
     ? {
       status: serverFreeSlots <= 0 || serverFreePeople <= 0
         ? "full"
-        : calculatedRouteAvailability.status === "almost-full" ? "almost-full" : "available",
+        : (calculatedRouteAvailability.status === "almost-full" || serverUsageRatio >= 0.8)
+          ? "almost-full"
+          : "available",
       freePeopleSpaces: serverFreePeople,
     }
     : calculatedRouteAvailability;
@@ -1618,16 +1627,7 @@ const ResidentHome = () => {
 
   const [mapStyle, setMapStyle] = useState(DEFAULT_PUBLIC_MAP_STYLE);
   const [isOnline, setIsOnline] = useState(() => navigator.onLine);
-  const [offlineMapDownload, setOfflineMapDownload] = useState({
-    status: "idle",
-    completed: 0,
-    total: 0,
-    error: "",
-  });
-  const offlineMapProgress = getOfflineMapDownloadProgress(
-    offlineMapDownload.completed,
-    offlineMapDownload.total,
-  );
+  const offlineAutoCacheRunningRef = useRef(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [mapLayersOpen, setMapLayersOpen] = useState(false);
@@ -1839,6 +1839,7 @@ const ResidentHome = () => {
   // --------------------------------------------------
 
   const [myCenter, setMyCenter] = useState(null);
+  const [myCenterStatus, setMyCenterStatus] = useState("idle");
   const [roomCardExpanded, setRoomCardExpanded] = useState(false);
   const [myCenterOpen, setMyCenterOpen] = useState(false);
   const [lookupName, setLookupName] = useState("");
@@ -2463,25 +2464,33 @@ const ResidentHome = () => {
   useEffect(() => {
     if (!isLoggedInResident) {
       setMyCenter(null);
+      setMyCenterStatus("idle");
       return undefined;
     }
     let active = true;
+    setMyCenterStatus("loading");
     api.getMyEvacuationCenter()
       .then((result) => {
         if (!active) return;
-        if (!result.center_name) {
+        if (!result?.center_name) {
           setMyCenter(null);
+          setMyCenterStatus("unassigned");
           return;
         }
         setMyCenter({
           evacuation_center: { name: result.center_name },
+          center_is_mapped: result.center_is_mapped,
+          building_is_mapped: result.building_is_mapped,
           room: result.room || null,
           resident_id: user?.resident_id,
           is_checked_in: result.is_checked_in,
         });
+        setMyCenterStatus("assigned");
       })
       .catch(() => {
-        if (active) setMyCenter(null);
+        if (!active) return;
+        setMyCenter(null);
+        setMyCenterStatus("error");
       });
     return () => { active = false; };
   }, [user, isLoggedInResident]);
@@ -2628,10 +2637,17 @@ const ResidentHome = () => {
       minZoom: 11,
       maxZoom: 18,
 
-      attributionControl: true,
+      attributionControl: false,
 
       projection: "mercator",
     });
+
+    map.addControl(
+      new mapboxgl.AttributionControl({
+        compact: false,
+      }),
+      "bottom-left"
+    );
 
     mapRef.current = map;
     window.__evacwayMap = map;
@@ -2882,12 +2898,24 @@ const ResidentHome = () => {
     });
   }
 
-  async function prefetchOpenFreeMapStyleAssets() {
+  async function prefetchOpenFreeMapStyleAssets(shouldStop = () => false, forceRefresh = false) {
+    const assetCache = "caches" in window
+      ? await caches.open("evacway-openfreemap-assets-v1")
+      : null;
     const assetUrls = new Set();
     for (const styleUrl of [OPENFREEMAP_STYLE_URL, OPENFREEMAP_ALTERNATE_STYLE_URL]) {
-      const styleResponse = await fetch(styleUrl, { credentials: "omit", cache: "no-store" });
-      if (!styleResponse.ok) throw new Error("Offline map style assets are temporarily unavailable.");
-      const style = await styleResponse.json();
+      if (shouldStop()) return;
+      let styleResponse = !forceRefresh && assetCache
+        ? await assetCache.match(styleUrl, { ignoreVary: true })
+        : null;
+      if (!styleResponse) {
+        styleResponse = await fetch(styleUrl, { credentials: "omit", cache: "no-store" });
+        if (!styleResponse.ok) throw new Error("Offline map style assets are temporarily unavailable.");
+        if (assetCache) {
+          await assetCache.put(styleUrl, styleResponse.clone());
+        }
+      }
+      const style = await styleResponse.clone().json();
       Object.values(style.sources || {}).forEach((source) => {
         if (source.url) assetUrls.add(source.url);
       });
@@ -2918,87 +2946,190 @@ const ResidentHome = () => {
     let nextAsset = 0;
     let assetError = null;
     const cacheAssetWorker = async () => {
-      while (nextAsset < urls.length && !assetError) {
+      while (nextAsset < urls.length && !assetError && !shouldStop()) {
         const url = urls[nextAsset];
         nextAsset += 1;
         try {
+          if (!forceRefresh && assetCache && await assetCache.match(url, { ignoreVary: true })) {
+            continue;
+          }
           const response = await fetch(url, { credentials: "omit", cache: "no-store" });
           if (!response.ok) throw new Error("Offline map style assets are temporarily unavailable.");
+          if (assetCache) {
+            await assetCache.put(url, response.clone());
+          }
         } catch (error) {
           assetError = error;
         }
       }
     };
     await Promise.all(Array.from({ length: Math.min(4, urls.length) }, cacheAssetWorker));
-    if (assetError) throw assetError;
+    if (assetError && !shouldStop()) throw assetError;
   }
 
-  async function handleSaveSogodOfflineMap() {
-    const tiles = getSogodOfflineTileCoordinates();
-    let completed = 0;
-    setOfflineMapDownload({ status: "downloading", completed, total: tiles.length, error: "" });
-    try {
-      await prefetchOpenFreeMapStyleAssets();
-      const tileCache = await caches.open("evacway-public-map-tiles-v1");
-      let downloadedBytes = 0;
-      let nextTile = 0;
-      let downloadError = null;
-      const downloadWorker = async () => {
-        while (nextTile < tiles.length && !downloadError) {
-          const tile = tiles[nextTile];
-          nextTile += 1;
-          const url = buildOfflineTileUrl(tile);
+  async function prefetchOfflinePublicSafetyData() {
+    const swControlsPage = Boolean(navigator.serviceWorker?.controller);
+    const publicCache = !swControlsPage && "caches" in window
+      ? await caches.open("evacway-public-centers-v2")
+      : null;
+    const savedAt = new Date().toISOString();
+    const endpoints = [
+      "/api/public/offline-centers",
+      "/api/road-segments",
+      "/api/hazard-reports/public",
+      "/api/hazard-zones",
+    ];
+    await Promise.all(
+      endpoints.map(async (endpoint) => {
+        try {
+          const fullUrl = new URL(endpoint, window.location.origin).href;
+          const res = await fetch(fullUrl, {
+            method: "GET",
+            credentials: "omit",
+            cache: "no-store",
+            headers: { Accept: "application/json" },
+          });
+          // When the service worker controls the page, sw.js writes the cache with the real
+          // last_updated timestamp; only write manually when SW is not yet active (first visit).
+          if (res.ok && publicCache) {
+            const headers = new Headers(res.headers);
+            headers.set("X-EvacWay-Saved-At", savedAt);
+            const body = await res.clone().arrayBuffer();
+            await publicCache.put(fullUrl, new Response(body, {
+              status: res.status,
+              statusText: res.statusText,
+              headers,
+            }));
+          }
+        } catch {
+          // Non-fatal: keep downloading map tiles even if one safety feed is temporarily unavailable.
+        }
+      })
+    );
+  }
+
+  // Automatically cache the Sogod offline basemap tiles, styles, and safety feeds in the background
+  // while online so the map, centers, and road blockages remain usable if signal drops unexpectedly.
+  useEffect(() => {
+    if (!mapLoaded || !isOnline || !("caches" in window)) return undefined;
+    const connection = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+    if (connection?.saveData || connection?.effectiveType === "slow-2g" || connection?.effectiveType === "2g") {
+      return undefined;
+    }
+
+    let cancelled = false;
+    const shouldStop = () => cancelled || !navigator.onLine;
+
+    const runAutoCache = async () => {
+      if (offlineAutoCacheRunningRef.current || shouldStop()) return;
+      offlineAutoCacheRunningRef.current = true;
+      try {
+        const tiles = getSogodOfflineTileCoordinates();
+        const tileCache = await caches.open("evacway-public-map-tiles-v1");
+        const cachedKeys = await tileCache.keys();
+        const savedAtRaw = (() => {
           try {
-            if (await tileCache.match(url)) {
-              completed += 1;
-              setOfflineMapDownload({ status: "downloading", completed, total: tiles.length, error: "" });
-              continue;
-            }
+            return localStorage.getItem("evacway_sogod_offline_map_saved_at");
+          } catch {
+            return null;
+          }
+        })();
+        const savedAtMs = savedAtRaw ? Date.parse(savedAtRaw) : NaN;
+        const isFresh = Number.isFinite(savedAtMs) && (Date.now() - savedAtMs) < 24 * 60 * 60 * 1000;
 
-            let response;
-            for (let attempt = 0; attempt < 3; attempt += 1) {
-              try {
-                response = await fetch(url, { credentials: "omit", cache: "no-store" });
-                if (response.ok || response.status < 500) break;
-              } catch (error) {
-                if (attempt === 2) throw error;
+        // Always keep the 4 lightweight safety feeds fresh for offline viewing.
+        await prefetchOfflinePublicSafetyData();
+        if (shouldStop()) return;
+
+        // If all Sogod map tiles & style assets were already cached recently, nothing else to download.
+        if (isFresh && cachedKeys.length >= tiles.length) {
+          return;
+        }
+
+        await prefetchOpenFreeMapStyleAssets(shouldStop, !isFresh);
+        if (shouldStop()) return;
+
+        let downloadedBytes = 0;
+        let nextTile = 0;
+        let hadFailure = false;
+        const downloadWorker = async () => {
+          while (nextTile < tiles.length && !shouldStop()) {
+            const tile = tiles[nextTile];
+            nextTile += 1;
+            const url = buildOfflineTileUrl(tile);
+            try {
+              if (await tileCache.match(url, { ignoreVary: true })) {
+                continue;
               }
-              if (attempt < 2) await new Promise((resolve) => window.setTimeout(resolve, 250 * (attempt + 1)));
+              let response;
+              for (let attempt = 0; attempt < 2; attempt += 1) {
+                if (shouldStop()) return;
+                try {
+                  response = await fetch(url, { credentials: "omit", cache: "no-store" });
+                  if (response.ok || response.status < 500) break;
+                } catch {
+                  if (attempt === 1) response = null;
+                }
+                if (attempt === 0) {
+                  await new Promise((resolve) => window.setTimeout(resolve, 300));
+                }
+              }
+              if (!response?.ok) {
+                hadFailure = true;
+                continue;
+              }
+              const buffer = await response.clone().arrayBuffer();
+              downloadedBytes += buffer.byteLength;
+              if (downloadedBytes > OFFLINE_MAP_MAX_BYTES) {
+                hadFailure = true;
+                return;
+              }
+              if (!navigator.serviceWorker?.controller) {
+                const headers = new Headers(response.headers);
+                headers.set("X-EvacWay-Tile-Bytes", buffer.byteLength);
+                headers.set("X-EvacWay-Saved-At", new Date().toISOString());
+                await tileCache.put(url, new Response(buffer, { status: 200, headers }));
+              }
+            } catch {
+              hadFailure = true;
             }
-            if (!response?.ok) throw new Error("Map tiles are temporarily unavailable.");
-            const buffer = await response.clone().arrayBuffer();
-            downloadedBytes += buffer.byteLength;
-            if (downloadedBytes > OFFLINE_MAP_MAX_BYTES) {
-              throw new Error("The map download reached the 50 MB offline limit.");
-            }
+          }
+        };
 
-            if (!navigator.serviceWorker?.controller) {
-              const headers = new Headers(response.headers);
-              headers.set("X-EvacWay-Tile-Bytes", buffer.byteLength);
-              headers.set("X-EvacWay-Saved-At", new Date().toISOString());
-              await tileCache.put(url, new Response(buffer, { status: 200, headers }));
-            }
-            completed += 1;
-            setOfflineMapDownload({ status: "downloading", completed, total: tiles.length, error: "" });
-          } catch (error) {
-            downloadError = error;
+        await Promise.all(Array.from({ length: Math.min(2, tiles.length) }, downloadWorker));
+        if (!shouldStop() && !hadFailure) {
+          try {
+            localStorage.setItem("evacway_sogod_offline_map_saved_at", new Date().toISOString());
+          } catch {
+            // Ignore storage quota/privacy mode errors.
           }
         }
-      };
-      await Promise.all(Array.from({ length: Math.min(2, tiles.length) }, downloadWorker));
-      if (downloadError) throw downloadError;
-      const savedAt = new Date().toISOString();
-      localStorage.setItem("evacway_sogod_offline_map_saved_at", savedAt);
-      setOfflineMapDownload({ status: "saved", completed: tiles.length, total: tiles.length, error: "" });
-    } catch (error) {
-      setOfflineMapDownload({
-        status: "error",
-        completed,
-        total: tiles.length,
-        error: error.message || "Could not save the Sogod map. Try again when connected.",
-      });
-    }
-  }
+      } catch {
+        // Silent background caching: retry automatically on the next online session.
+      } finally {
+        offlineAutoCacheRunningRef.current = false;
+      }
+    };
+
+    let idleId = null;
+    const timerId = window.setTimeout(() => {
+      if (typeof window.requestIdleCallback === "function") {
+        idleId = window.requestIdleCallback(() => {
+          runAutoCache();
+        }, { timeout: 4000 });
+      } else {
+        runAutoCache();
+      }
+    }, 2000);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timerId);
+      if (idleId != null && typeof window.cancelIdleCallback === "function") {
+        window.cancelIdleCallback(idleId);
+      }
+    };
+  }, [mapLoaded, isOnline]);
 
   // --------------------------------------------------
   // Update click behavior & cursor
@@ -3596,8 +3727,14 @@ const ResidentHome = () => {
         return;
       }
 
+      const clickedId = feature.properties?.id ?? feature.id;
+      const rawFeature =
+        (clickedId != null && evacCenters?.features?.find(
+          (f) => String(f.properties?.id ?? f.id) === String(clickedId)
+        )) || feature;
+
       clearFoundPersonLocation();
-      setSelectedCenter(feature);
+      setSelectedCenter(rawFeature);
     };
 
     try {
@@ -4010,11 +4147,6 @@ const ResidentHome = () => {
           duration: 300,
         });
         accuracyCircleStateRef.current = myLocation;
-        const arrowDisc = oldMarker.getElement()?.querySelector(".nav-user-arrow-disc");
-        if (arrowDisc) {
-          const heading = myLocation.heading || lastHeadingRef.current || 0;
-          arrowDisc.style.transform = `rotate(${heading}deg)`;
-        }
       } else {
         oldMarker.setLngLat(userCoordinates);
         if (myLocation.is_manual_pin) {
@@ -4038,13 +4170,13 @@ const ResidentHome = () => {
       }
 
       const markerElement = navigationActive
-        ? createNavigationArrowMarker(myLocation.heading || lastHeadingRef.current || 0)
+        ? createNavigationArrowMarker()
         : createMyLocationMarker();
 
       userMarkerElementRef.current = markerElement;
 
       const popup = new mapboxgl.Popup({
-        offset: 12,
+        offset: navigationActive ? [0, -36] : 12,
       }).setText(
         navigationActive
           ? "Your live location"
@@ -4055,7 +4187,7 @@ const ResidentHome = () => {
 
       const marker = new mapboxgl.Marker({
         element: markerElement,
-        anchor: "center",
+        anchor: navigationActive ? "bottom" : "center",
         draggable: false,
       })
         .setLngLat(userCoordinates)
@@ -4634,7 +4766,7 @@ const ResidentHome = () => {
             walking_steps: walkingSteps,
             final_leg: result.final_leg,
             start_leg: result.start_leg,
-            chosen_entrance: result.chosen_entrance,
+            chosen_entrance: result.chosen_entrance || result.evacuation_center?.chosen_entrance || null,
           };
 
           activeEntranceRef.current = routeToDisplay.chosen_entrance || null;
@@ -5233,11 +5365,22 @@ const ResidentHome = () => {
                   return;
                 }
 
-                let candidateEntrance = backendResult?.chosen_entrance;
-                const currentEntrance = activeEntranceRef.current || latestRoute?.chosen_entrance;
+                let candidateEntrance =
+                  backendResult?.chosen_entrance || backendResult?.evacuation_center?.chosen_entrance || null;
+                const currentEntrance =
+                  activeEntranceRef.current
+                  || latestRoute?.chosen_entrance
+                  || latestRoute?.evacuation_center?.chosen_entrance
+                  || null;
+                const entranceIdentity = (ent) =>
+                  ent ? (ent.id ?? ent.index ?? ent.name ?? `${ent.lat},${ent.lng}`) : null;
 
                 // Hysteresis: only switch if another entrance becomes at least 20% and 100m shorter
-                if (currentEntrance && candidateEntrance && candidateEntrance.id !== currentEntrance.id) {
+                if (
+                  currentEntrance
+                  && candidateEntrance
+                  && entranceIdentity(candidateEntrance) !== entranceIdentity(currentEntrance)
+                ) {
                   const currentMeters = navigationRemainingMetersRef.current ?? (latestRoute.distance_km ? latestRoute.distance_km * 1000 : 999999);
                   const candidateMeters = (backendResult.distance_km ?? 0) * 1000;
                   const isSignificantlyShorter = (candidateMeters <= currentMeters - 100) && (candidateMeters <= currentMeters * 0.8);
@@ -5774,28 +5917,37 @@ const ResidentHome = () => {
   const openMyCenter = useCallback(async () => {
     setLookupError("");
     setMyCenterOpen(true);
-    api.getPublicBarangays()
-      .then((barangays) => setLookupBarangays(Array.isArray(barangays) ? barangays : []))
-      .catch(() => setLookupBarangays([]));
     if (user?.role === "resident") {
+      setMyCenterStatus((prev) => (prev === "assigned" ? prev : "loading"));
       try {
         const result = await api.getMyEvacuationCenter();
-        if (result.center_name) {
+        if (result?.center_name) {
           setMyCenter(centerView(result.center_name, result.room || null, {
             resident_id: user?.resident_id,
             is_checked_in: result.is_checked_in,
+            center_is_mapped: result.center_is_mapped,
+            building_is_mapped: result.building_is_mapped,
           }));
+          setMyCenterStatus("assigned");
         } else {
           setMyCenter(null);
-          setLookupError("No match found.");
+          setMyCenterStatus("unassigned");
         }
       } catch (error) {
         setMyCenter(null);
-        setLookupError(error.status === 429 ? error.message : "No match found.");
+        setMyCenterStatus("error");
+        setLookupError(
+          error.status === 429
+            ? error.message
+            : error.message || "Could not load your evacuation center right now."
+        );
       }
       return;
     }
 
+    api.getPublicBarangays()
+      .then((barangays) => setLookupBarangays(Array.isArray(barangays) ? barangays : []))
+      .catch(() => setLookupBarangays([]));
     setMyCenter(null);
   }, [centerView, user]);
 
@@ -6098,14 +6250,34 @@ const ResidentHome = () => {
     return "";
   }, [selectedCenterProperties.address, selectedCenterBarangays]);
 
-  const selectedCenterCapacity = selectedCenterProperties.capacity ?? null;
+  const selectedCenterBuildings = useMemo(() => {
+    return getMappedBuildingsForCenter(buildingsGeoJSON, selectedCenterId);
+  }, [selectedCenterId, buildingsGeoJSON]);
+
+  const buildingsAggregate = useMemo(() => {
+    if (!selectedCenterBuildings.length) return null;
+    return selectedCenterBuildings.reduce(
+      (acc, b) => ({
+        capacity: acc.capacity + Number(b.capacity ?? b.people_spaces ?? 0),
+        occupied: acc.occupied + Number(b.occupied ?? 0),
+        assigned: acc.assigned + Number(b.assigned ?? b.used_spaces ?? 0),
+      }),
+      { capacity: 0, occupied: 0, assigned: 0 }
+    );
+  }, [selectedCenterBuildings]);
+
+  const selectedCenterCapacity =
+    selectedCenterProperties.capacity ??
+    (buildingsAggregate && buildingsAggregate.capacity > 0 ? buildingsAggregate.capacity : null);
   const selectedCenterOccupied =
     selectedCenterProperties.occupied ??
     selectedCenterProperties.current_occupancy ??
+    buildingsAggregate?.occupied ??
     0;
   const selectedCenterAssigned =
     selectedCenterProperties.assigned ??
     selectedCenterProperties.total_assigned ??
+    buildingsAggregate?.assigned ??
     0;
 
   const selectedCenterBuildingMaterial =
@@ -6140,10 +6312,6 @@ const ResidentHome = () => {
             }
           )
         );
-
-  const selectedCenterBuildings = useMemo(() => {
-    return getMappedBuildingsForCenter(buildingsGeoJSON, selectedCenterId);
-  }, [selectedCenterId, buildingsGeoJSON]);
 
   const handleShowMyRoomOnMap = () => {
     const map = mapRef.current;
@@ -6396,8 +6564,15 @@ const ResidentHome = () => {
   );
 
   const hasAssigned = Boolean(myCenter && (myCenter.room || myCenter.evacuation_center));
+  const showUnassignedResidentCard = Boolean(
+    isLoggedInResident && myCenterStatus === "unassigned" && !hasAssigned
+  );
   const isRoomCardVisible = Boolean(
-    hasAssigned && !route && !navigationActive && !hideRoomBarForSearch && !(isMobile && isHazardPopupOpen)
+    (hasAssigned || showUnassignedResidentCard)
+    && !route
+    && !navigationActive
+    && !hideRoomBarForSearch
+    && !(isMobile && isHazardPopupOpen)
   );
 
   const isRoomCardExpanded = Boolean(
@@ -6413,6 +6588,35 @@ const ResidentHome = () => {
       : "Assigned Room"
   );
   const hasBuilding = Boolean(myCenter?.room?.building_id && myCenter?.room?.building_name);
+  const isMyCenterUnmapped = Boolean(
+    myCenter?.evacuation_center?.name && (
+      myCenter.center_is_mapped === false
+      || (
+        myCenter.center_is_mapped == null
+        && Array.isArray(evacCenters?.features)
+        && evacCenters.features.length > 0
+        && myCenter.evacuation_center?.id == null
+        && myCenter.evacuation_center?.latitude == null
+      )
+    )
+  );
+  const myAssignedBuildingMatch = useMemo(() => (
+    myCenter?.room
+      ? resolveRoomBuilding(myCenter.room, buildingsGeoJSON, myCenter?.evacuation_center?.id)
+      : null
+  ), [myCenter, buildingsGeoJSON]);
+  const isMyBuildingUnmapped = Boolean(
+    hasBuilding && (
+      myCenter?.building_is_mapped === false
+      || (
+        myCenter?.building_is_mapped == null
+        && !isMyCenterUnmapped
+        && Array.isArray(buildingsGeoJSON?.features)
+        && buildingsGeoJSON.features.length > 0
+        && !myAssignedBuildingMatch?.feature?.geometry
+      )
+    )
+  );
   const myCheckinStatus =
     myCenter?.is_checked_in || myCenter?.room?.is_checked_in
       ? "Checked in"
@@ -6433,6 +6637,10 @@ const ResidentHome = () => {
   const fullCenterRoomLabel = roomLabel;
 
   const handleOpenMyRoomBuilding = useCallback(() => {
+    if (isMyCenterUnmapped) {
+      openMyCenter();
+      return;
+    }
     if (!myCenter?.room) {
       if (myCenter?.evacuation_center?.id && evacCenters?.features) {
         const targetCenter = evacCenters.features.find(
@@ -6440,8 +6648,10 @@ const ResidentHome = () => {
         );
         if (targetCenter) {
           setSelectedCenter(targetCenter);
+          return;
         }
       }
+      openMyCenter();
       return;
     }
     clearFoundPersonLocation();
@@ -6456,8 +6666,10 @@ const ResidentHome = () => {
         bFeature?.properties || { id: bId, name: myCenter?.room?.building_name }
       );
       setBuildingModalOpen(true);
+      return;
     }
-  }, [myCenter, buildingsGeoJSON, clearFoundPersonLocation]);
+    openMyCenter();
+  }, [isMyCenterUnmapped, myCenter, evacCenters, buildingsGeoJSON, clearFoundPersonLocation, openMyCenter]);
 
   const handleSheetTouchStart = (e) => {
     touchStartYRef.current = e.touches[0].clientY;
@@ -6755,6 +6967,37 @@ const ResidentHome = () => {
 
       {/* "Your room" / "Your shelter" card: collapsed bar by default; expanded under search on desktop, bottom sheet on mobile */}
       <div className="assigned-room-overlay" hidden={!isRoomCardVisible}>
+        {showUnassignedResidentCard && (
+          <div
+            className={`pinned-your-room-card is-collapsed is-unassigned ${isMobile ? "mobile" : "desktop"}`}
+            role="button"
+            tabIndex={0}
+            aria-label="Unassigned: No evacuation center assigned yet. Open My evacuation center"
+            onClick={openMyCenter}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                openMyCenter();
+              }
+            }}
+            style={{ cursor: "pointer" }}
+          >
+            <div className="your-room-collapsed-row">
+              <div className="your-room-collapsed-left">
+                <span className="your-room-door-icon is-unassigned" aria-hidden="true">
+                  <FontAwesomeIcon icon={faHouseFlag} />
+                </span>
+                <div className="your-room-text-stack">
+                  <div className="your-room-main-title">Unassigned</div>
+                  <div className="your-room-sub-title">No evacuation center assigned yet</div>
+                </div>
+              </div>
+              <div className="your-room-collapsed-right">
+                <span className="mc-unassigned-pill">Status</span>
+              </div>
+            </div>
+          </div>
+        )}
         {hasAssigned && (
           !(roomCardExpanded && !selectedCenter) ? (
             <div
@@ -6786,22 +7029,29 @@ const ResidentHome = () => {
                     <FontAwesomeIcon icon={hasRoom ? faDoorOpen : faHouseFlag} />
                   </span>
                   <div className="your-room-text-stack">
-                    <div className="your-room-main-title">{roomTitle}</div>
+                    <div className="your-room-main-title">
+                      {roomTitle}
+                      {(isMyCenterUnmapped || isMyBuildingUnmapped) && (
+                        <span className="mc-not-mapped-badge">Not mapped yet</span>
+                      )}
+                    </div>
                     <div className="your-room-sub-title">
                       {roomSubtitleContent}
                     </div>
                   </div>
                 </div>
                 <div className="your-room-collapsed-right">
-                  <button
-                    type="button"
-                    className="your-room-collapsed-nav-btn"
-                    onClick={handleStartWalkingToMyRoom}
-                    title="Start walking navigation"
-                    aria-label="Start walking navigation"
-                  >
-                    <FontAwesomeIcon icon={faPersonWalking} />
-                  </button>
+                  {!isMyCenterUnmapped && (
+                    <button
+                      type="button"
+                      className="your-room-collapsed-nav-btn"
+                      onClick={handleStartWalkingToMyRoom}
+                      title="Start walking navigation"
+                      aria-label="Start walking navigation"
+                    >
+                      <FontAwesomeIcon icon={faPersonWalking} />
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="your-room-collapsed-expand-btn"
@@ -6857,12 +7107,16 @@ const ResidentHome = () => {
                   <p className="pinned-room-details-line">
                     <strong>{myCheckinStatus}</strong>
                     {" · "}
-                    {hasRoom && myCenter.room ? (
+                    {isMyCenterUnmapped ? (
+                      "This evacuation center is not mapped on the map yet."
+                    ) : hasRoom && myCenter.room ? (
                       <>
                         {roomFloorLabel ? `Floor: ${roomFloorLabel}. ` : ""}
-                        {myCenter.room.recommended_entrance
-                          ? `Enter via ${myCenter.room.recommended_entrance}.`
-                          : "Report to the center entrance upon arrival."}
+                        {isMyBuildingUnmapped
+                          ? "Building outline not mapped yet — navigate to the center entrance."
+                          : myCenter.room.recommended_entrance
+                            ? `Enter via ${myCenter.room.recommended_entrance}.`
+                            : "Report to the center entrance upon arrival."}
                       </>
                     ) : (
                       "Open space shelter · Report to reception/coordinator upon arrival."
@@ -6873,14 +7127,18 @@ const ResidentHome = () => {
                       type="button"
                       className="pinned-room-btn pinned-show-map-btn"
                       onClick={handleShowMyRoomOnMap}
+                      disabled={isMyCenterUnmapped}
+                      title={isMyCenterUnmapped ? "This evacuation center is not mapped yet" : "Show on map"}
                     >
                       <FontAwesomeIcon icon={faMapPin} />
-                      <span>Show on map</span>
+                      <span>{isMyCenterUnmapped ? "Not mapped yet" : "Show on map"}</span>
                     </button>
                     <button
                       type="button"
                       className="pinned-room-btn pinned-navigate-btn"
                       onClick={handleStartWalkingToMyRoom}
+                      disabled={isMyCenterUnmapped}
+                      title={isMyCenterUnmapped ? "This evacuation center is not mapped yet" : "Start walking navigation"}
                     >
                       <FontAwesomeIcon icon={faPersonWalking} />
                       <span>Start walking navigation</span>
@@ -6921,12 +7179,16 @@ const ResidentHome = () => {
                 <p className="pinned-room-details-line">
                   <strong>{myCheckinStatus}</strong>
                   {" · "}
-                  {hasRoom && myCenter.room ? (
+                  {isMyCenterUnmapped ? (
+                    "This evacuation center is not mapped on the map yet."
+                  ) : hasRoom && myCenter.room ? (
                     <>
                       {roomFloorLabel ? `Floor: ${roomFloorLabel}. ` : ""}
-                      {myCenter.room.recommended_entrance
-                        ? `Enter via ${myCenter.room.recommended_entrance}.`
-                        : "Report to the center entrance upon arrival."}
+                      {isMyBuildingUnmapped
+                        ? "Building outline not mapped yet — navigate to the center entrance."
+                        : myCenter.room.recommended_entrance
+                          ? `Enter via ${myCenter.room.recommended_entrance}.`
+                          : "Report to the center entrance upon arrival."}
                     </>
                   ) : (
                     "Open space shelter · Report to reception/coordinator upon arrival."
@@ -6937,14 +7199,18 @@ const ResidentHome = () => {
                     type="button"
                     className="pinned-room-btn pinned-show-map-btn"
                     onClick={handleShowMyRoomOnMap}
+                    disabled={isMyCenterUnmapped}
+                    title={isMyCenterUnmapped ? "This evacuation center is not mapped yet" : "Show on map"}
                   >
                     <FontAwesomeIcon icon={faMapPin} />
-                    <span>Show on map</span>
+                    <span>{isMyCenterUnmapped ? "Not mapped yet" : "Show on map"}</span>
                   </button>
                   <button
                     type="button"
                     className="pinned-room-btn pinned-navigate-btn"
                     onClick={handleStartWalkingToMyRoom}
+                    disabled={isMyCenterUnmapped}
+                    title={isMyCenterUnmapped ? "This evacuation center is not mapped yet" : "Start walking navigation"}
                   >
                     <FontAwesomeIcon icon={faPersonWalking} />
                     <span>Start walking navigation</span>
@@ -7056,50 +7322,6 @@ const ResidentHome = () => {
 
         <button
           type="button"
-          onClick={handleSaveSogodOfflineMap}
-          disabled={offlineMapDownload.status === "downloading"}
-          className={`control-stack-btn offline-map-download-btn ${offlineMapDownload.status === "saved" ? "active" : ""}`}
-          aria-label={offlineMapDownload.status === "downloading"
-            ? `Saving Sogod map, ${offlineMapDownload.completed} of ${offlineMapDownload.total} tiles`
-            : "Save the Sogod map for offline use"}
-        >
-          {offlineMapDownload.status === "downloading" ? (
-            <span className="offline-map-download-icon" aria-hidden="true">
-              <FontAwesomeIcon icon={faDownload} className="offline-map-download-icon-base" />
-              <span
-                className="offline-map-download-icon-fill"
-                style={{ clipPath: `inset(${100 - offlineMapProgress}% 0 0 0)` }}
-              >
-                <FontAwesomeIcon icon={faDownload} />
-              </span>
-            </span>
-          ) : (
-            <FontAwesomeIcon icon={offlineMapDownload.status === "saved" ? faCircleCheck : faDownload} />
-          )}
-          <span className="map-control-tooltip" role="tooltip">
-            {offlineMapDownload.status === "downloading"
-              ? `Saving Sogod map: ${offlineMapDownload.completed} of ${offlineMapDownload.total} tiles`
-              : "Save the Sogod map for offline use"}
-          </span>
-        </button>
-        {(offlineMapDownload.status === "downloading"
-          || offlineMapDownload.status === "saved"
-          || offlineMapDownload.status === "error") && (
-            <div
-              className={`offline-map-download-status ${offlineMapDownload.status === "saved" ? "is-saved" : ""}`}
-              role="status"
-              aria-live="polite"
-            >
-              {offlineMapDownload.status === "downloading"
-                ? `Saving Sogod map: ${offlineMapDownload.completed} of ${offlineMapDownload.total} tiles`
-                : offlineMapDownload.status === "saved"
-                  ? "Sogod map saved for offline use."
-                  : offlineMapDownload.error}
-            </div>
-          )}
-
-        <button
-          type="button"
           onClick={() => (helpOpen ? setHelpOpen(false) : openSheet("help"))}
           className={`control-stack-btn ${helpOpen ? "active" : ""}`}
           title="Help"
@@ -7152,8 +7374,6 @@ const ResidentHome = () => {
                 <div className="map-legend-row"><span className="map-legend-dot status-family" />Your assigned center</div>
                 <div className="map-legend-row"><span className="map-legend-line road-closed" />Closed road</div>
                 <div className="map-legend-row"><span className="map-legend-symbol hazard-symbol" aria-hidden="true">!</span>Hazard report</div>
-                <div className="map-legend-row"><span className="map-legend-polygon flood-polygon" />Flood area</div>
-                <div className="map-legend-row"><span className="map-legend-polygon landslide-polygon" />Landslide area</div>
                 <div className="map-legend-row"><span className="map-legend-line center-boundary" />Evacuation center boundary</div>
                 <div className="map-legend-row"><span className="map-legend-line municipal-boundary" />Sogod municipal boundary (blue dashed)</div>
               </div>
@@ -7187,12 +7407,23 @@ const ResidentHome = () => {
                         <span className="center-status-dot" />
                         Your Assigned Center
                       </span>
-                    ) : (
-                      <span className="center-status-badge open">
-                        <span className="center-status-dot" />
-                        Open Center
-                      </span>
-                    )}
+                    ) : (() => {
+                      const rawEvacStatus = String(
+                        selectedCenter.properties?.evacuation_status || "open"
+                      ).toLowerCase();
+                      const statusBadge =
+                        rawEvacStatus === "closed" || rawEvacStatus === "concluded"
+                          ? { cls: "closed", label: rawEvacStatus === "concluded" ? "Concluded" : "Closed" }
+                          : rawEvacStatus === "standby"
+                            ? { cls: "standby", label: "Standby" }
+                            : { cls: "open", label: "Open Center" };
+                      return (
+                        <span className={`center-status-badge ${statusBadge.cls}`}>
+                          <span className="center-status-dot" />
+                          {statusBadge.label}
+                        </span>
+                      );
+                    })()}
                   </div>
                   {selectedCenterAddress && (
                     <div className="center-card-address" title={selectedCenterAddress}>
@@ -7294,7 +7525,15 @@ const ResidentHome = () => {
                   selectedCenter.properties?.center_type ||
                   selectedCenter.center_type ||
                   "campus";
-                const isSingleVenueOrHouse = cType !== "campus";
+                const structureMode =
+                  selectedCenter.properties?.structure_mode ||
+                  selectedCenter.structure_mode ||
+                  (cType === "single_venue"
+                    ? "open_area"
+                    : cType === "private_property"
+                      ? "rooms_only"
+                      : "buildings_and_rooms");
+                const isSingleVenueOrHouse = structureMode !== "buildings_and_rooms";
 
                 if (isSingleVenueOrHouse) {
                   const cap = Number(selectedCenterCapacity || 0);
@@ -7367,13 +7606,26 @@ const ResidentHome = () => {
                               ? Math.min(100, Math.round((bAssigned / bCap) * 100))
                               : 0;
 
-                          // Unified status colors
+                          // Unified status colors (operational status takes priority)
+                          const rawBStatus = String(
+                            b.operational_status || b.status || ""
+                          ).toLowerCase();
                           let statusKey = "available";
                           let statusLabel = "Available";
                           let statusDotColor = "#16a34a";
                           let bColor = "#16a34a";
 
-                          if (bCap === 0) {
+                          if (rawBStatus === "closed") {
+                            statusKey = "no-data";
+                            statusLabel = "Closed";
+                            statusDotColor = "#64748b";
+                            bColor = "#64748b";
+                          } else if (rawBStatus === "under_repair" || rawBStatus === "under repair") {
+                            statusKey = "filling";
+                            statusLabel = "Under repair";
+                            statusDotColor = "#d97706";
+                            bColor = "#d97706";
+                          } else if (bCap === 0) {
                             statusKey = "no-data";
                             statusLabel = "No data";
                             statusDotColor = "#94a3b8";
@@ -7537,11 +7789,11 @@ const ResidentHome = () => {
             onClick={() => handleFindRoute()}
             disabled={findingRoute}
             className="action-btn-circle action-btn-primary"
-            title={findingRoute ? "Finding route..." : myCenter ? "Go to my evacuation center" : "Go to nearest safe place"}
+            title={findingRoute ? "Finding route..." : (myCenter && !isMyCenterUnmapped) ? "Go to my evacuation center" : "Go to nearest safe place"}
             aria-label={
               findingRoute
                 ? "Finding route..."
-                : myCenter
+                : (myCenter && !isMyCenterUnmapped)
                   ? "Go to my evacuation center"
                   : "Go to nearest safe place"
             }
@@ -7588,7 +7840,7 @@ const ResidentHome = () => {
             <span className="action-tooltip" role="tooltip">
               {findingRoute
                 ? "Finding route..."
-                : myCenter
+                : (myCenter && !isMyCenterUnmapped)
                   ? "Go to my evacuation center"
                   : "Go to nearest safe place"}
             </span>
@@ -8204,14 +8456,24 @@ const ResidentHome = () => {
                 <div className="mc-result">
                   <div className="mc-result-row">
                     <span>Evacuation center</span>
-                    <strong>{myCenter.evacuation_center?.name}</strong>
+                    <strong className="mc-result-val-wrap">
+                      <span>{myCenter.evacuation_center?.name}</span>
+                      {isMyCenterUnmapped && (
+                        <span className="mc-not-mapped-badge">Not mapped yet</span>
+                      )}
+                    </strong>
                   </div>
                   {isLoggedInResident && myCenter.room && (
                     <>
                       {myCenter.room.building_name && (
                         <div className="mc-result-row">
                           <span>Building</span>
-                          <strong>{myCenter.room.building_name}</strong>
+                          <strong className="mc-result-val-wrap">
+                            <span>{myCenter.room.building_name}</span>
+                            {isMyBuildingUnmapped && (
+                              <span className="mc-not-mapped-badge">Not mapped yet</span>
+                            )}
+                          </strong>
                         </div>
                       )}
                       {myCenter.room.room_number && (
@@ -8223,6 +8485,21 @@ const ResidentHome = () => {
                     </>
                   )}
                 </div>
+                {isMyCenterUnmapped ? (
+                  <div className="mc-mapping-notice" role="status">
+                    <FontAwesomeIcon icon={faTriangleExclamation} />
+                    <span>
+                      This evacuation center is not mapped yet, so direct route guidance to it is unavailable. You can still navigate to the nearest mapped shelter or contact your barangay.
+                    </span>
+                  </div>
+                ) : isMyBuildingUnmapped ? (
+                  <div className="mc-mapping-notice" role="status">
+                    <FontAwesomeIcon icon={faTriangleExclamation} />
+                    <span>
+                      Your assigned building is not outlined on the map yet, but you can still navigate to the evacuation center entrance.
+                    </span>
+                  </div>
+                ) : null}
                 {lookupError && <div className="mc-error" role="status">{lookupError}</div>}
                 <div className="mc-actions">
                   <button
@@ -8232,7 +8509,7 @@ const ResidentHome = () => {
                     disabled={locationPermission === "denied"}
                   >
                     <FontAwesomeIcon icon={faRoute} />
-                    Find My Center
+                    {isMyCenterUnmapped ? "Find Nearest Mapped Center" : "Find My Center"}
                   </button>
                   {!isLoggedInResident && (
                     <button
@@ -8251,13 +8528,54 @@ const ResidentHome = () => {
                   )}
                 </div>
               </div>
+            ) : isLoggedInResident ? (
+              <div className="mc-body">
+                {myCenterStatus === "loading" ? (
+                  <p className="mc-hint">Checking your evacuation center assignment...</p>
+                ) : myCenterStatus === "error" && lookupError ? (
+                  <>
+                    <div className="mc-error" role="status">{lookupError}</div>
+                    <div className="mc-actions">
+                      <button type="button" className="mc-btn" onClick={closeMyCenter}>Close</button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="mc-result">
+                      <div className="mc-result-row">
+                        <span>Assignment status</span>
+                        <strong className="mc-unassigned-text">Unassigned</strong>
+                      </div>
+                      <div className="mc-result-row">
+                        <span>Evacuation center</span>
+                        <strong>Not assigned yet</strong>
+                      </div>
+                    </div>
+                    <p className="mc-hint" style={{ marginTop: 12 }}>
+                      Your household is not assigned to an evacuation center yet. Please check with your barangay or LGU office, or navigate to the nearest open shelter on the map.
+                    </p>
+                    <div className="mc-actions">
+                      <button
+                        type="button"
+                        className="mc-btn mc-btn-primary"
+                        onClick={handleFindMyCenterFromModal}
+                        disabled={locationPermission === "denied"}
+                      >
+                        <FontAwesomeIcon icon={faRoute} />
+                        Find Nearest Center
+                      </button>
+                      <button type="button" className="mc-btn" onClick={closeMyCenter}>Close</button>
+                    </div>
+                  </>
+                )}
+              </div>
             ) : (
               <form className="mc-body" onSubmit={handleLookupSubmit} noValidate>
                 <p className="mc-hint">
-                  Enter the family head's full name, barangay, and birthdate.
+                  Enter your full name (or family head&apos;s), barangay, and birthdate.
                 </p>
 
-                <label className="mc-label" htmlFor="mc-name">Family head's full name</label>
+                <label className="mc-label" htmlFor="mc-name">Full name</label>
                 <input
                   id="mc-name"
                   type="text"

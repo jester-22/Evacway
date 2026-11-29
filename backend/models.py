@@ -70,6 +70,28 @@ def to_philippines_dt(value):
     return value.astimezone(PHILIPPINES_TZ)
 
 
+def get_active_roster_year_id():
+    """Return the active RosterYear id, or None if roster_years is absent/unseeded."""
+    try:
+        row = (
+            RosterYear.query.filter_by(is_active=True)
+            .order_by(RosterYear.year.desc())
+            .first()
+        )
+        return row.id if row else None
+    except Exception:
+        return None
+
+
+def active_assignment_year_filter(active_ry_id):
+    """Filter clause restricting joined Family rows to active_ry_id (keeping unattached/untagged rows)."""
+    return db.or_(
+        Family.id.is_(None),
+        Family.roster_year_id.is_(None),
+        Family.roster_year_id == active_ry_id,
+    )
+
+
 # ---------------------------------------------------------
 # BASE MODEL (typed keyword constructor for static analyzers)
 # ---------------------------------------------------------
@@ -1934,19 +1956,23 @@ class EvacuationCenterRoom(BaseModel):
         walkin_by_room = {}
 
         if room_ids:
-            reg_rows = (
+            active_ry_id = get_active_roster_year_id()
+            reg_query = (
                 db.session.query(
                     EvacuationAssignment.room_id,
                     EvacuationAssignment.resident_id,
                     Resident.family_id,
                 )
                 .outerjoin(Resident, Resident.id == EvacuationAssignment.resident_id)
+                .outerjoin(Family, Family.id == Resident.family_id)
                 .filter(
                     EvacuationAssignment.room_id.in_(room_ids),
                     EvacuationAssignment.resident_id.isnot(None),
                 )
-                .all()
             )
+            if active_ry_id is not None:
+                reg_query = reg_query.filter(active_assignment_year_filter(active_ry_id))
+            reg_rows = reg_query.all()
             for room_id, resident_id, family_id in reg_rows:
                 assigned_by_room.setdefault(room_id, {})[resident_id] = family_id
 

@@ -32,6 +32,7 @@ function offlinePrecachePlugin() {
         || file === 'evacway-logo-text-dark.png'
         || file === 'lgu-logo.png'
         || file === 'mdrrmo-logo.png'
+        || file === 'mylocation.png'
         || file === 'sogod_boundary.geojson'
         || file.startsWith('assets/')
       ))

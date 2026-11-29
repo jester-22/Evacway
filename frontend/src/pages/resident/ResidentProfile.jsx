@@ -325,11 +325,6 @@ export default function ResidentProfile() {
               <FontAwesomeIcon icon={faArrowLeft} />
               <span>Back to Map</span>
             </button>
-            <img
-              src="/evacway-logo-text.png"
-              alt="EvacWay"
-              className="res-profile-logo"
-            />
           </div>
           <button
             type="button"

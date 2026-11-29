@@ -2848,8 +2848,22 @@ const ResidentHome = () => {
 
       setMapLoaded(false);
       const styleUrl = getBasemapStyleUrl(mapStyle, online, MAPBOX_ACCESS_TOKEN);
+      const applyStyle = () => {
+        let styleRestored = false;
+        const markReady = () => {
+          if (styleRestored) return;
+          styleRestored = true;
+          setMapLoaded(true);
+          setStyleVersion((v) => v + 1);
+        };
+        map.once("style.load", markReady);
+        map.once("idle", () => {
+          if (map.isStyleLoaded()) markReady();
+        });
+        map.setStyle(styleUrl, { diff: false });
+      };
       if (online) {
-        map.setStyle(styleUrl);
+        applyStyle();
         return;
       }
 
@@ -2857,7 +2871,7 @@ const ResidentHome = () => {
       const applyOfflineStyle = () => {
         if (styleApplied) return;
         styleApplied = true;
-        map.setStyle(styleUrl);
+        applyStyle();
       };
       try {
         mapboxgl.clearStorage(applyOfflineStyle);
@@ -2889,13 +2903,21 @@ const ResidentHome = () => {
     setMapStyle(style);
 
     const newStyle = getBasemapStyleUrl(style, navigator.onLine, MAPBOX_ACCESS_TOKEN);
-
-    map.setStyle(newStyle);
-
-    map.once("style.load", () => {
+    let styleRestored = false;
+    const markStyleReady = () => {
+      if (styleRestored) return;
+      styleRestored = true;
       setMapLoaded(true);
       setStyleVersion((v) => v + 1);
+    };
+
+    map.once("style.load", markStyleReady);
+    map.once("idle", () => {
+      if (map.isStyleLoaded()) {
+        markStyleReady();
+      }
     });
+    map.setStyle(newStyle, { diff: false });
   }
 
   async function prefetchOpenFreeMapStyleAssets(shouldStop = () => false, forceRefresh = false) {
@@ -2968,44 +2990,14 @@ const ResidentHome = () => {
   }
 
   async function prefetchOfflinePublicSafetyData() {
-    const swControlsPage = Boolean(navigator.serviceWorker?.controller);
-    const publicCache = !swControlsPage && "caches" in window
-      ? await caches.open("evacway-public-centers-v2")
-      : null;
-    const savedAt = new Date().toISOString();
-    const endpoints = [
-      "/api/public/offline-centers",
-      "/api/road-segments",
-      "/api/hazard-reports/public",
-      "/api/hazard-zones",
-    ];
-    await Promise.all(
-      endpoints.map(async (endpoint) => {
-        try {
-          const fullUrl = new URL(endpoint, window.location.origin).href;
-          const res = await fetch(fullUrl, {
-            method: "GET",
-            credentials: "omit",
-            cache: "no-store",
-            headers: { Accept: "application/json" },
-          });
-          // When the service worker controls the page, sw.js writes the cache with the real
-          // last_updated timestamp; only write manually when SW is not yet active (first visit).
-          if (res.ok && publicCache) {
-            const headers = new Headers(res.headers);
-            headers.set("X-EvacWay-Saved-At", savedAt);
-            const body = await res.clone().arrayBuffer();
-            await publicCache.put(fullUrl, new Response(body, {
-              status: res.status,
-              statusText: res.statusText,
-              headers,
-            }));
-          }
-        } catch {
-          // Non-fatal: keep downloading map tiles even if one safety feed is temporarily unavailable.
-        }
-      })
-    );
+    // Route through api.publicRequest helpers so every public safety feed is saved into
+    // both Cache Storage and the localStorage fallback regardless of SW activation timing.
+    await Promise.allSettled([
+      api.getPublicOfflineCenters(),
+      api.getRoadSegments(),
+      api.getPublicHazardReports(),
+      api.getHazardZones(),
+    ]);
   }
 
   // Automatically cache the Sogod offline basemap tiles, styles, and safety feeds in the background
@@ -3358,11 +3350,6 @@ const ResidentHome = () => {
       }
 
       // Ensure the hazard icon layers always remain on top of the road lines
-      if (map.getLayer("resident-hazard-reports-layer-compact")) {
-        try {
-          map.moveLayer("resident-hazard-reports-layer-compact");
-        } catch { }
-      }
       if (map.getLayer("resident-hazard-reports-layer-compact")) {
         try {
           map.moveLayer("resident-hazard-reports-layer-compact");

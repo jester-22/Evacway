@@ -1801,7 +1801,7 @@ function DashboardMap({
     const url = newStyle === "satellite" ? MAPBOX_STYLE_SATELLITE : MAPBOX_STYLE_STREETS;
     setMapStyle(newStyle);
     try {
-      map.setStyle(url);
+      map.setStyle(url, { diff: false });
       map.once("style.load", () => {
         try {
           map.setConfigProperty("basemap", "show3dObjects", false);

@@ -1,5 +1,5 @@
 const PRECACHE_URLS = [];
-const SHELL_CACHE = "evacway-app-shell-v3";
+const SHELL_CACHE = "evacway-app-shell-v4";
 const CENTERS_CACHE = "evacway-public-centers-v2";
 const MAP_TILES_CACHE = "evacway-public-map-tiles-v1";
 const MAP_ASSETS_CACHE = "evacway-openfreemap-assets-v1";
@@ -27,10 +27,11 @@ function hasAuthorization(request) {
   return request.headers.has("Authorization") || request.headers.has("Cookie");
 }
 
-function responseWithHeaders(response, changes) {
+async function bufferedResponseWithHeaders(response, changes, existingBuffer = null) {
   const headers = new Headers(response.headers);
   Object.entries(changes).forEach(([name, value]) => headers.set(name, String(value)));
-  return new Response(response.clone().body, {
+  const body = existingBuffer ?? await response.clone().arrayBuffer();
+  return new Response(body, {
     status: response.status,
     statusText: response.statusText,
     headers,
@@ -56,7 +57,7 @@ async function refreshCenters(request, cache) {
     // Keep the HTTP response date when the public center payload is unavailable.
   }
 
-  const cacheable = responseWithHeaders(response, { "X-EvacWay-Saved-At": savedAt });
+  const cacheable = await bufferedResponseWithHeaders(response, { "X-EvacWay-Saved-At": savedAt });
   await cache.put(request.url, cacheable);
   await announceSavedData(savedAt);
   return response;
@@ -81,18 +82,35 @@ async function handlePublicSafetyData(request) {
   if (hasAuthorization(request)) return fetch(request);
 
   const cache = await caches.open(CENTERS_CACHE);
+  const matchCached = async () => (
+    await cache.match(request.url, { ignoreVary: true })
+    || await cache.match(request, { ignoreVary: true })
+  );
+
   try {
     const networkRequest = new Request(request, { cache: "no-store", credentials: "omit" });
     const response = await fetch(networkRequest);
     if (response.ok) {
       const savedAt = response.headers.get("Date") || new Date().toISOString();
-      const cacheable = responseWithHeaders(response, { "X-EvacWay-Saved-At": savedAt });
+      const cacheable = await bufferedResponseWithHeaders(response, { "X-EvacWay-Saved-At": savedAt });
       await cache.put(request.url, cacheable);
+      return response;
+    }
+
+    const cached = await matchCached();
+    if (cached) {
+      const savedAt = cached.headers.get("X-EvacWay-Saved-At");
+      if (savedAt) await announceSavedData(savedAt);
+      return cached;
     }
     return response;
   } catch {
-    const cached = await cache.match(request.url, { ignoreVary: true }) || await cache.match(request, { ignoreVary: true });
-    if (cached) return cached;
+    const cached = await matchCached();
+    if (cached) {
+      const savedAt = cached.headers.get("X-EvacWay-Saved-At");
+      if (savedAt) await announceSavedData(savedAt);
+      return cached;
+    }
     return Response.error();
   }
 }
@@ -143,10 +161,10 @@ async function storeMapTile(request, response) {
     await cache.delete(oldest);
   }
 
-  const cachedResponse = responseWithHeaders(response, {
+  const cachedResponse = await bufferedResponseWithHeaders(response, {
     "X-EvacWay-Saved-At": savedAt,
     "X-EvacWay-Tile-Bytes": size,
-  });
+  }, bytes);
   await cache.put(request.url, cachedResponse);
   await announceSavedData(savedAt);
 }

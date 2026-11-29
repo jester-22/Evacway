@@ -94,21 +94,135 @@ function roomCapacityPayload(data = {}) {
 }
 
 
+const PUBLIC_OFFLINE_CACHE_NAME = "evacway-public-centers-v2";
+const PUBLIC_OFFLINE_STORAGE_PREFIX = "evacway_public_cache:";
+const SAVED_PUBLIC_DATA_TIME_KEY = "evacway_saved_public_data_at";
+const MAX_PUBLIC_LOCAL_STORAGE_CHARS = 1_500_000;
+
+function resolvePublicCacheUrl(url) {
+  if (typeof window === "undefined") return url;
+  try {
+    return new URL(url, window.location.origin).href;
+  } catch {
+    return url;
+  }
+}
+
+async function savePublicOfflineSnapshot(path, fullUrl, data, savedAt) {
+  let serialized;
+  try {
+    serialized = JSON.stringify(data);
+  } catch {
+    return;
+  }
+
+  if (typeof window !== "undefined" && "caches" in window) {
+    try {
+      const cache = await window.caches.open(PUBLIC_OFFLINE_CACHE_NAME);
+      const headers = new Headers({
+        "Content-Type": "application/json",
+        "X-EvacWay-Saved-At": savedAt,
+      });
+      await cache.put(fullUrl, new Response(serialized, { status: 200, headers }));
+    } catch {
+      // Ignore Cache Storage errors (e.g. quota or opaque context).
+    }
+  }
+
+  if (typeof localStorage !== "undefined") {
+    try {
+      if (serialized.length <= MAX_PUBLIC_LOCAL_STORAGE_CHARS) {
+        localStorage.setItem(
+          `${PUBLIC_OFFLINE_STORAGE_PREFIX}${path}`,
+          JSON.stringify({ data, savedAt })
+        );
+      }
+      if (path === "/api/public/offline-centers" && savedAt) {
+        localStorage.setItem(SAVED_PUBLIC_DATA_TIME_KEY, savedAt);
+      }
+    } catch {
+      // Ignore storage quota or private-mode restrictions.
+    }
+  }
+}
+
+async function loadPublicOfflineSnapshot(path, fullUrl) {
+  if (typeof window !== "undefined" && "caches" in window) {
+    try {
+      const cache = await window.caches.open(PUBLIC_OFFLINE_CACHE_NAME);
+      const cached =
+        (await cache.match(fullUrl, { ignoreVary: true })) ||
+        (await cache.match(path, { ignoreVary: true }));
+      if (cached && cached.ok) {
+        return await cached.json();
+      }
+    } catch {
+      // Fall through to localStorage fallback.
+    }
+  }
+
+  if (typeof localStorage !== "undefined") {
+    try {
+      const raw = localStorage.getItem(`${PUBLIC_OFFLINE_STORAGE_PREFIX}${path}`);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.data !== undefined) {
+          return parsed.data;
+        }
+      }
+    } catch {
+      // Ignore malformed localStorage cache entries.
+    }
+  }
+
+  return null;
+}
+
 async function publicRequest(path) {
+  const url = buildRequestUrl(path);
+  const fullUrl = resolvePublicCacheUrl(url);
+  const isOffline = typeof navigator !== "undefined" && navigator.onLine === false;
+
+  if (isOffline) {
+    const cached = await loadPublicOfflineSnapshot(path, fullUrl);
+    if (cached != null) return cached;
+  }
+
   let response;
   try {
-    response = await fetch(buildRequestUrl(path), {
+    response = await fetch(url, {
       method: "GET",
       credentials: "omit",
       headers: { Accept: "application/json" },
     });
   } catch {
+    const cached = await loadPublicOfflineSnapshot(path, fullUrl);
+    if (cached != null) return cached;
     throw new Error("Couldn't reach the server. Check your connection and try again.");
   }
-  const data = await response.json().catch(() => ({}));
+
   if (!response.ok) {
-    throw new Error(data.error || data.message || `Request failed (${response.status})`);
+    if (response.status >= 500 || (typeof navigator !== "undefined" && navigator.onLine === false)) {
+      const cached = await loadPublicOfflineSnapshot(path, fullUrl);
+      if (cached != null) return cached;
+    }
+    const errData = await response.json().catch(() => ({}));
+    throw new Error(errData.error || errData.message || `Request failed (${response.status})`);
   }
+
+  const data = await response.json().catch(() => null);
+  if (data == null) {
+    const cached = await loadPublicOfflineSnapshot(path, fullUrl);
+    if (cached != null) return cached;
+    throw new Error("Invalid response from server.");
+  }
+
+  const savedAt =
+    response.headers.get("X-EvacWay-Saved-At") ||
+    data?.last_updated ||
+    response.headers.get("Date") ||
+    new Date().toISOString();
+  await savePublicOfflineSnapshot(path, fullUrl, data, savedAt);
   return data;
 }
 

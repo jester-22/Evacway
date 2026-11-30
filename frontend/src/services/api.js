@@ -633,9 +633,6 @@ export const api = {
       }
     ),
 
-  deleteHazardReport: (id) =>
-    request(`/api/hazard-reports/${id}`, { method: "DELETE" }),
-
 
   // -------------------------------------------------------
   // USERS

@@ -769,34 +769,6 @@ export function createReportPopup(report, options = {}) {
       actionRow.appendChild(goBackBtn);
     }
 
-    // Delete button (admin-only ghost danger button)
-    if (options.isAdmin && typeof options.onDelete === "function") {
-      const deleteBtn = document.createElement("button");
-      deleteBtn.type = "button";
-      deleteBtn.className = "map-report-btn-ghost map-report-btn-danger";
-      deleteBtn.textContent = "Delete";
-      deleteBtn.addEventListener("click", async (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        deleteBtn.disabled = true;
-        try {
-          const deleted = await options.onDelete(report);
-          if (deleted !== true) {
-            deleteBtn.disabled = false;
-            return;
-          }
-          if (typeof options.onClose === "function") {
-            options.onClose();
-          } else if (options.popup && typeof options.popup.remove === "function") {
-            options.popup.remove();
-          }
-        } catch {
-          deleteBtn.disabled = false;
-        }
-      });
-      actionRow.appendChild(deleteBtn);
-    }
-
     if (actionRow.children.length > 0) {
       body.appendChild(actionRow);
     }

@@ -975,15 +975,3 @@ def reopen_road(report_id):
     result['still_closed'] = still_closed
     return jsonify(result)
 
-
-@reports_bp.route('/api/hazard-reports/<int:report_id>', methods=['DELETE'])
-@role_required('admin', 'lgu_personnel')
-def delete_hazard_report(report_id):
-    report = HazardReport.query.get_or_404(report_id)
-    reopen_roads_for_report(report)
-
-    db.session.delete(report)
-    log_action = f"Deleted hazard report #{report_id}"
-    db.session.add(SystemLog(user_id=get_jwt_identity(), action=safe_log_action(log_action)))
-    db.session.commit()
-    return jsonify({"message": f"Hazard report #{report_id} deleted successfully."})

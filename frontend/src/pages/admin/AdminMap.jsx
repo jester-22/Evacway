@@ -784,37 +784,13 @@ export default function AdminMap() {
     navigate(`${basePath}?tab=reports&hazard=${report.id}`);
   }, [navigate, basePath]);
 
-  const handleDeleteReport = useCallback(async (report) => {
-    const ok = await appConfirm("Are you sure you want to delete this hazard report?", {
-      title: `Delete Incident #${report.id}?`,
-      confirmText: "Delete Report",
-      danger: true,
-    });
-    if (!ok) return false;
-    try {
-      await api.deleteHazardReport(report.id);
-      queryClient.invalidateQueries({ queryKey: ["hazard-reports"] });
-      queryClient.invalidateQueries({ queryKey: ["hazard-zones"] });
-      queryClient.invalidateQueries({ queryKey: ["road-segments"] });
-      return true;
-    } catch (err) {
-      console.error("Failed to delete hazard report:", err);
-      await appAlert(err.message || "Failed to delete hazard report.", {
-        title: "Delete Failed",
-        tone: "danger",
-      });
-      return false;
-    }
-  }, [queryClient]);
-
   const staffActions = useMemo(() => ({
     isStaff: true,
     isAdmin,
     onVerify: handleVerifyReport,
     onResolve: handleResolveReport,
     onEdit: handleEditReport,
-    onDelete: handleDeleteReport,
-  }), [isAdmin, handleVerifyReport, handleResolveReport, handleEditReport, handleDeleteReport]);
+  }), [isAdmin, handleVerifyReport, handleResolveReport, handleEditReport]);
 
   const handleAdvanceRescueStatus = useCallback(async (rescue, nextStatus) => {
     await api.updateRescueRequest(rescue.id, nextStatus);

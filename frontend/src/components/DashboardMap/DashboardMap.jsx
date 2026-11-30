@@ -633,7 +633,6 @@ function DashboardMap({
     onVerify: onStaffAction?.onVerify,
     onResolve: onStaffAction?.onResolve,
     onEdit: onStaffAction?.onEdit,
-    onDelete: onStaffAction?.onDelete,
   }), [onStaffAction]);
   const hazardMarkersRef = useRef([]);
   const rescueMarkersRef = useRef([]);

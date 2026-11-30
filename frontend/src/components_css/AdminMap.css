@@ -1265,20 +1265,44 @@
    --------------------------------------------------------- */
 .admin-map-save-banner {
   position: absolute;
-  top: 16px;
+  top: 20px;
   left: 50%;
   transform: translateX(-50%);
   background: var(--ink, #0e1f3a);
   color: #ffffff;
-  padding: 8px 16px;
+  padding: 10px 14px;
   border-radius: 12px;
   box-shadow: var(--shadow-md);
   display: flex;
   align-items: center;
   gap: 12px;
-  z-index: 50;
+  z-index: 400;
   font-size: 13.5px;
+  max-width: min(640px, calc(100% - 168px));
+  box-sizing: border-box;
   animation: slideDown 200ms ease;
+}
+
+@media (min-width: 769px) {
+  /* Center cleanly in the open map area between the left floating panel (380px) and right map toolbar (76px) */
+  .admin-map-page:not(.is-panel-collapsed) .admin-map-save-banner {
+    left: calc(396px + (100% - 396px - 84px) / 2);
+    transform: translateX(-50%);
+    max-width: min(640px, calc(100% - 396px - 84px));
+  }
+}
+
+@media (max-width: 768px) {
+  .admin-map-save-banner {
+    top: 12px;
+    left: 12px;
+    right: 12px;
+    transform: none;
+    max-width: calc(100% - 24px);
+    flex-wrap: wrap;
+    gap: 8px 10px;
+    animation: slideDownMobile 200ms ease;
+  }
 }
 
 @keyframes slideDown {
@@ -1292,10 +1316,24 @@
   }
 }
 
+@keyframes slideDownMobile {
+  from {
+    transform: translateY(-20px);
+    opacity: 0;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
 .admin-map-save-banner-text {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+  line-height: 1.35;
 }
 
 .admin-map-save-banner .btn-back {
@@ -1307,9 +1345,11 @@
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 6px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .admin-map-save-banner .btn-dismiss {
@@ -1318,6 +1358,15 @@
   color: #94a3b8;
   cursor: pointer;
   font-size: 14px;
+  padding: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.admin-map-save-banner .btn-dismiss:hover {
+  color: #ffffff;
 }
 
 /* ---------------------------------------------------------

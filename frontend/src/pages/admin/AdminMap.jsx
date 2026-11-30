@@ -5280,42 +5280,42 @@ export default function AdminMap() {
               </div>
             )}
 
-            {/* Post-Save Toast with "Back to center" Button */}
-            {saveNotice && !isMapping && (
-              <div className="admin-map-save-banner" role="status">
-                <div className="admin-map-save-banner-text">
-                  <FontAwesomeIcon icon={faCheck} className="text-green-400" />
-                  <span>{saveNotice.message}</span>
-                </div>
-
-                <button
-                  type="button"
-                  className="btn-back"
-                  onClick={() => {
-                    const basePath = isAdmin ? "/admin" : "/lgu";
-                    navigate(
-                      `${basePath}/evacuation-centers/${saveNotice.centerId}`
-                    );
-                  }}
-                  title="Open this center on the Evacuation Centers page"
-                >
-                  <FontAwesomeIcon icon={faArrowLeft} />
-                  <span>Back to center</span>
-                </button>
-
-                <button
-                  type="button"
-                  className="btn-dismiss"
-                  onClick={() => setSaveNotice(null)}
-                  aria-label="Dismiss notification"
-                  title="Dismiss notification"
-                >
-                  <FontAwesomeIcon icon={faXmark} />
-                </button>
-              </div>
-            )}
-
           </div>
+
+          {/* Post-Save Toast with "Back to center" Button (outside canvas-wrap stacking context so it is never hidden behind the floating panel) */}
+          {saveNotice && !isMapping && (
+            <div className="admin-map-save-banner" role="status">
+              <div className="admin-map-save-banner-text">
+                <FontAwesomeIcon icon={faCheck} className="text-green-400" />
+                <span>{saveNotice.message}</span>
+              </div>
+
+              <button
+                type="button"
+                className="btn-back"
+                onClick={() => {
+                  const basePath = isAdmin ? "/admin" : "/lgu";
+                  navigate(
+                    `${basePath}/evacuation-centers/${saveNotice.centerId}`
+                  );
+                }}
+                title="Open this center on the Evacuation Centers page"
+              >
+                <FontAwesomeIcon icon={faArrowLeft} />
+                <span>Back to center</span>
+              </button>
+
+              <button
+                type="button"
+                className="btn-dismiss"
+                onClick={() => setSaveNotice(null)}
+                aria-label="Dismiss notification"
+                title="Dismiss notification"
+              >
+                <FontAwesomeIcon icon={faXmark} />
+              </button>
+            </div>
+          )}
 
           {/* ---------------------------------------------------------
               DESKTOP FLOATING PANEL (360px wide, 20px margins, full height)

@@ -395,6 +395,35 @@ export const api = {
       body: JSON.stringify({ endpoint }),
     }),
 
+  getPushSubscriptionStatus: (endpoint) =>
+    request("/api/push-subscriptions/status", {
+      method: "POST",
+      body: JSON.stringify({ endpoint }),
+    }),
+
+  removeResidentPushSubscriptionForCurrentDevice: async () => {
+    if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) {
+      return { removed: false, should_unsubscribe: false };
+    }
+
+    const registration = await navigator.serviceWorker.getRegistration();
+    const subscription = await registration?.pushManager?.getSubscription();
+    if (!subscription) return { removed: false, should_unsubscribe: false };
+
+    const result = await request("/api/push-subscriptions", {
+      method: "DELETE",
+      body: JSON.stringify({ endpoint: subscription.endpoint }),
+    });
+    if (result.should_unsubscribe) {
+      try {
+        await subscription.unsubscribe();
+      } catch {
+        // The account row is already removed; browser cleanup can be retried later.
+      }
+    }
+    return result;
+  },
+
   submitRescueRequest: (payload) =>
     request("/api/rescue-requests", {
       method: "POST",

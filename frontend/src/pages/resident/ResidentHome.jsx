@@ -7,6 +7,7 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import { api, BASE_URL } from "../../services/api";
 import HazardReportModal from "../../components/HazardReportModal/HazardReportModal";
 import RescueAlertModal from "../../components/RescueAlertModal/RescueAlertModal";
+import NotificationCenter from "../../components/Sidebar/NotificationCenter";
 import { EVAC_SHELTER_ICON_HTML, EvacShelterIcon } from "../../components/DashboardMap/evacShelterIcon";
 import { getCenterCoordinates } from "../../utils/mapCenterCoordinates";
 import { getMappedBuildingsForCenter } from "../../utils/centerBuildings";
@@ -7256,6 +7257,13 @@ const ResidentHome = () => {
         </div>
 
         <div className="top-bar-actions">
+
+          {isLoggedInResident && (
+            <NotificationCenter
+              audience="resident"
+              onSelect={() => navigate("/map")}
+            />
+          )}
 
           {!user ? (
             <button

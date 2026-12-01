@@ -1,5 +1,5 @@
 from flask import Blueprint, current_app, jsonify, request
-from flask_jwt_extended import get_jwt_identity
+from flask_jwt_extended import get_jwt, get_jwt_identity
 
 from models import (
     HazardReport,
@@ -17,6 +17,17 @@ notifications_bp = Blueprint('notifications', __name__)
 
 def _current_user_id():
     return int(get_jwt_identity())
+
+
+def _current_owner():
+    """Resolve the owner table from the validated JWT account type."""
+    if get_jwt().get('account_type') == 'resident_account':
+        return 'resident_account_id', _current_user_id()
+    return 'user_id', _current_user_id()
+
+
+def _notification_owner_filter(owner_field, owner_id):
+    return getattr(StaffNotification, owner_field) == owner_id
 
 
 def _notification_to_dict(notification, coordinates):
@@ -37,20 +48,29 @@ def _notification_to_dict(notification, coordinates):
 
 
 @notifications_bp.route('/api/notifications', methods=['GET'])
-@role_required('admin', 'lgu_personnel')
+@role_required('admin', 'lgu_personnel', 'resident')
 def list_notifications():
-    user_id = _current_user_id()
+    owner_field, owner_id = _current_owner()
+    owner_filter = _notification_owner_filter(owner_field, owner_id)
+    resident_account = owner_field == 'resident_account_id'
     # Clean up any previously read notifications so they do not take up space
-    StaffNotification.query.filter_by(user_id=user_id, is_read=True).delete(synchronize_session=False)
+    cleanup = StaffNotification.query.filter(owner_filter, StaffNotification.is_read.is_(True))
+    if resident_account:
+        cleanup = cleanup.filter(StaffNotification.resource_type == 'evacuation_operation')
+    cleanup.delete(synchronize_session=False)
     db.session.commit()
 
-    notifications = (
+    notification_query = (
         StaffNotification.query
-        .filter_by(user_id=user_id, is_read=False)
+        .filter(owner_filter, StaffNotification.is_read.is_(False))
         .order_by(StaffNotification.created_at.desc(), StaffNotification.id.desc())
-        .limit(50)
-        .all()
     )
+    if resident_account:
+        notification_query = notification_query.filter(
+            StaffNotification.resource_type == 'evacuation_operation',
+            StaffNotification.event_type.in_(('evacuation_opened', 'evacuation_extended', 'evacuation_closed')),
+        )
+    notifications = notification_query.limit(50).all()
     unread_count = len(notifications)
 
     rescue_ids = {
@@ -84,35 +104,41 @@ def list_notifications():
 
 
 @notifications_bp.route('/api/notifications/<int:notification_id>/read', methods=['POST'])
-@role_required('admin', 'lgu_personnel')
+@role_required('admin', 'lgu_personnel', 'resident')
 def mark_notification_read(notification_id):
-    user_id = _current_user_id()
+    owner_field, owner_id = _current_owner()
     notification = StaffNotification.query.filter_by(
         id=notification_id,
-        user_id=user_id,
+        **{owner_field: owner_id},
     ).first()
     if notification:
-        resource_type = notification.resource_type
-        resource_id = notification.resource_id
-        if resource_type and resource_id is not None:
-            StaffNotification.query.filter_by(
-                user_id=user_id,
-                resource_type=resource_type,
-                resource_id=resource_id,
-            ).delete(synchronize_session=False)
+        if owner_field == 'resident_account_id':
+            if notification.resource_type == 'evacuation_operation':
+                db.session.delete(notification)
         else:
-            db.session.delete(notification)
+            resource_type = notification.resource_type
+            resource_id = notification.resource_id
+            if resource_type and resource_id is not None:
+                StaffNotification.query.filter_by(
+                    user_id=owner_id,
+                    resource_type=resource_type,
+                    resource_id=resource_id,
+                ).delete(synchronize_session=False)
+            else:
+                db.session.delete(notification)
         db.session.commit()
     return jsonify({'id': notification_id, 'is_read': True, 'removed': True})
 
 
 @notifications_bp.route('/api/notifications/clear-resource', methods=['POST'])
-@role_required('admin', 'lgu_personnel')
+@role_required('admin', 'lgu_personnel', 'resident')
 def clear_notifications_by_resource():
-    user_id = _current_user_id()
+    owner_field, owner_id = _current_owner()
     data = request.get_json(silent=True) or {}
     resource_type = data.get('resource_type')
     resource_id = data.get('resource_id')
+    if owner_field == 'resident_account_id' and resource_type != 'evacuation_operation':
+        return jsonify({'removed': 0})
     if not resource_type or resource_id is None:
         return jsonify({'removed': 0})
     try:
@@ -127,7 +153,7 @@ def clear_notifications_by_resource():
     removed = (
         StaffNotification.query
         .filter(
-            StaffNotification.user_id == user_id,
+            _notification_owner_filter(owner_field, owner_id),
             StaffNotification.resource_type.in_(types),
             StaffNotification.resource_id == resource_id_int,
         )
@@ -138,12 +164,12 @@ def clear_notifications_by_resource():
 
 
 @notifications_bp.route('/api/notifications', methods=['DELETE'])
-@role_required('admin', 'lgu_personnel')
+@role_required('admin', 'lgu_personnel', 'resident')
 def clear_all_notifications():
-    user_id = _current_user_id()
+    owner_field, owner_id = _current_owner()
     removed = (
         StaffNotification.query
-        .filter_by(user_id=user_id)
+        .filter(_notification_owner_filter(owner_field, owner_id))
         .delete(synchronize_session=False)
     )
     db.session.commit()
@@ -162,7 +188,7 @@ def get_vapid_public_key():
 
 
 @notifications_bp.route('/api/push-subscriptions', methods=['POST'])
-@role_required('admin', 'lgu_personnel')
+@role_required('admin', 'lgu_personnel', 'resident')
 def save_push_subscription():
     data = request.get_json(silent=True) or {}
     endpoint = data.get('endpoint')
@@ -178,32 +204,52 @@ def save_push_subscription():
     ):
         return jsonify({'error': 'A valid push subscription is required'}), 400
 
-    user_id = _current_user_id()
-    subscription = PushSubscription.query.filter_by(endpoint=endpoint).first()
+    owner_field, owner_id = _current_owner()
+    subscription = PushSubscription.query.filter_by(
+        endpoint=endpoint,
+        **{owner_field: owner_id},
+    ).first()
     if not subscription:
-        subscription = PushSubscription(user_id=user_id, endpoint=endpoint)
+        subscription = PushSubscription(endpoint=endpoint, **{owner_field: owner_id})
         db.session.add(subscription)
 
-    subscription.user_id = user_id
     subscription.p256dh = p256dh
     subscription.auth = auth
     db.session.commit()
     return jsonify({'saved': True}), 201
 
 
+@notifications_bp.route('/api/push-subscriptions/status', methods=['POST'])
+@role_required('admin', 'lgu_personnel', 'resident')
+def get_push_subscription_status():
+    data = request.get_json(silent=True) or {}
+    endpoint = data.get('endpoint')
+    if not isinstance(endpoint, str) or not endpoint.startswith('https://'):
+        return jsonify({'error': 'A valid push subscription endpoint is required'}), 400
+
+    owner_field, owner_id = _current_owner()
+    subscription = PushSubscription.query.filter_by(
+        endpoint=endpoint,
+        **{owner_field: owner_id},
+    ).first()
+    return jsonify({'subscribed': subscription is not None})
+
+
 @notifications_bp.route('/api/push-subscriptions', methods=['DELETE'])
-@role_required('admin', 'lgu_personnel')
+@role_required('admin', 'lgu_personnel', 'resident')
 def delete_push_subscription():
     data = request.get_json(silent=True) or {}
     endpoint = data.get('endpoint')
     if not isinstance(endpoint, str):
         return jsonify({'error': 'A subscription endpoint is required'}), 400
 
+    owner_field, owner_id = _current_owner()
     subscription = PushSubscription.query.filter_by(
-        user_id=_current_user_id(),
+        **{owner_field: owner_id},
         endpoint=endpoint,
     ).first()
     if subscription:
         db.session.delete(subscription)
         db.session.commit()
-    return jsonify({'removed': True})
+    has_other_owner = PushSubscription.query.filter_by(endpoint=endpoint).first() is not None
+    return jsonify({'removed': True, 'should_unsubscribe': not has_other_owner})

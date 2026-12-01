@@ -116,7 +116,14 @@ export function AuthProvider({ children }) {
     setUser(null);
   }
 
-  function logout() {
+  async function logout() {
+    if (user?.role === "resident") {
+      try {
+        await api.removeResidentPushSubscriptionForCurrentDevice();
+      } catch (error) {
+        console.warn("Could not remove the resident push subscription during logout:", error);
+      }
+    }
     clearSession();
     navigate("/", { replace: true });
   }

@@ -72,18 +72,30 @@ function formatPushActivationError(error) {
 
 const PUSH_DISMISSED_KEY = "evacway_push_prompt_dismissed";
 
-export default function NotificationCenter({ onSelect }) {
+export default function NotificationCenter({ onSelect, audience = "staff" }) {
+  const isResidentAudience = audience === "resident";
   const bellRef = useRef(null);
   const queryClient = useQueryClient();
   const notificationsQuery = useNotifications();
   const refetchNotifications = notificationsQuery.refetch;
-  const notifications = notificationsQuery.data?.notifications || [];
-  const unreadCount = notificationsQuery.data?.unread_count || 0;
+  const allNotifications = notificationsQuery.data?.notifications || [];
+  const notifications = isResidentAudience
+    ? allNotifications.filter((item) => (
+      item.resource_type === "evacuation_operation" &&
+      ["evacuation_opened", "evacuation_extended", "evacuation_closed"].includes(item.event_type)
+    ))
+    : allNotifications;
+  const unreadCount = isResidentAudience
+    ? notifications.filter((item) => !item.is_read).length
+    : notificationsQuery.data?.unread_count || 0;
   const [open, setOpen] = useState(false);
   const [subscription, setSubscription] = useState(null);
+  const [residentPushSupported, setResidentPushSupported] = useState(false);
   const [pushState, setPushState] = useState("checking"); // 'checking' | 'active' | 'inactive' | 'denied' | 'unsupported'
   const [pushMessage, setPushMessage] = useState("");
   const [pushBusy, setPushBusy] = useState(false);
+  const residentPushCanDisable =
+    pushState === "active" || (pushState === "denied" && Boolean(subscription));
   const [panelPosition, setPanelPosition] = useState(null);
   const [justActivated, setJustActivated] = useState(false);
   const [pushDismissed, setPushDismissed] = useState(() => {
@@ -125,21 +137,24 @@ export default function NotificationCenter({ onSelect }) {
       const payload = event.data;
       if (!payload || payload.type !== "evacway-push-notification") return;
 
-      const alertKind = getAlertSoundKind(payload);
-      const notifId = payload.notificationId;
-      if (alertKind && (!notifId || !soundPlayedIdsRef.current.has(notifId))) {
-        if (notifId) soundPlayedIdsRef.current.add(notifId);
-        playAlertSound(alertKind);
+      if (!isResidentAudience) {
+        const alertKind = getAlertSoundKind(payload);
+        const notifId = payload.notificationId;
+        if (alertKind && (!notifId || !soundPlayedIdsRef.current.has(notifId))) {
+          if (notifId) soundPlayedIdsRef.current.add(notifId);
+          playAlertSound(alertKind);
+        }
+        syncNotificationsToQueries(queryClient, [payload]);
       }
-      syncNotificationsToQueries(queryClient, [payload]);
       refetchNotifications();
     }
 
     navigator.serviceWorker.addEventListener("message", handleSwMessage);
     return () => navigator.serviceWorker.removeEventListener("message", handleSwMessage);
-  }, [queryClient, refetchNotifications]);
+  }, [isResidentAudience, queryClient, refetchNotifications]);
 
   useEffect(() => {
+    if (isResidentAudience) return;
     if (!notificationsQuery.isSuccess) return;
     const currentIds = new Set(notifications.map((item) => item.id));
     if (seenIdsRef.current === null) {
@@ -187,7 +202,7 @@ export default function NotificationCenter({ onSelect }) {
         }
       });
     }
-  }, [notifications, notificationsQuery.isSuccess]);
+  }, [isResidentAudience, notifications, notificationsQuery.isSuccess]);
 
   useEffect(() => {
     function refreshWhenVisible() {
@@ -197,6 +212,50 @@ export default function NotificationCenter({ onSelect }) {
     document.addEventListener("visibilitychange", refreshWhenVisible);
     return () => document.removeEventListener("visibilitychange", refreshWhenVisible);
   }, [refetchNotifications]);
+
+  const syncResidentPushSubscriptionState = useCallback(async () => {
+    setPushMessage("");
+    const supportsBrowserPush = Boolean(
+      window.isSecureContext &&
+      "Notification" in window &&
+      "serviceWorker" in navigator &&
+      "PushManager" in window
+    );
+    if (!supportsBrowserPush) {
+      setResidentPushSupported(false);
+      setPushState("unsupported");
+      setSubscription(null);
+      return;
+    }
+    setPushState("checking");
+
+    try {
+      const config = await api.getVapidPublicKey();
+      if (!config?.enabled || !config?.public_key) {
+        setResidentPushSupported(false);
+        setPushState("unsupported");
+        return;
+      }
+      const permissionBlocked = Notification.permission === "denied";
+
+      const registration = await getOrRegisterServiceWorker();
+      const existing = await registration?.pushManager?.getSubscription();
+      setSubscription(existing || null);
+      if (!existing) {
+        setResidentPushSupported(true);
+        setPushState(permissionBlocked ? "denied" : "inactive");
+        return;
+      }
+
+      const status = await api.getPushSubscriptionStatus(existing.endpoint);
+      setResidentPushSupported(true);
+      setPushState(permissionBlocked ? "denied" : status?.subscribed ? "active" : "inactive");
+    } catch (error) {
+      setResidentPushSupported(true);
+      setPushState(Notification.permission === "denied" ? "denied" : "inactive");
+      setPushMessage(error.message || "Could not check evacuation alert settings.");
+    }
+  }, []);
 
   // Check push subscription status on mount and sync across components
   const syncPushSubscriptionState = useCallback(async () => {
@@ -278,17 +337,20 @@ export default function NotificationCenter({ onSelect }) {
   }, []);
 
   useEffect(() => {
-    syncPushSubscriptionState();
-  }, [syncPushSubscriptionState]);
+    if (isResidentAudience) syncResidentPushSubscriptionState();
+    else syncPushSubscriptionState();
+  }, [isResidentAudience, syncPushSubscriptionState, syncResidentPushSubscriptionState]);
 
   useEffect(() => {
     if (open) {
-      syncPushSubscriptionState();
+      if (isResidentAudience) syncResidentPushSubscriptionState();
+      else syncPushSubscriptionState();
     }
-  }, [open, syncPushSubscriptionState]);
+  }, [isResidentAudience, open, syncPushSubscriptionState, syncResidentPushSubscriptionState]);
 
   useEffect(() => {
     function handlePushStatusChanged(event) {
+      if (isResidentAudience) return;
       const nextStatus = event?.detail?.status;
       if (nextStatus) {
         setPushState(nextStatus);
@@ -304,7 +366,7 @@ export default function NotificationCenter({ onSelect }) {
     }
     window.addEventListener("evacway:push-status-changed", handlePushStatusChanged);
     return () => window.removeEventListener("evacway:push-status-changed", handlePushStatusChanged);
-  }, [syncPushSubscriptionState]);
+  }, [isResidentAudience, syncPushSubscriptionState]);
 
   // Allow & Activate Push Notifications (User Gesture)
   const handlePushEnable = useCallback(async () => {
@@ -385,6 +447,105 @@ export default function NotificationCenter({ onSelect }) {
     }
   }, []);
 
+  const handleResidentPushEnable = useCallback(async () => {
+    setPushBusy(true);
+    setPushMessage("");
+
+    try {
+      if (Notification.permission === "denied") {
+        setPushState("denied");
+        return;
+      }
+
+      if (Notification.permission !== "granted") {
+        const permission = await Notification.requestPermission();
+        if (permission !== "granted") {
+          setPushState(permission === "denied" ? "denied" : "inactive");
+          setPushMessage(
+            permission === "denied"
+              ? "Allow notifications in your browser settings to receive evacuation alerts."
+              : "Notification permission was not granted."
+          );
+          return;
+        }
+      }
+
+      const config = await api.getVapidPublicKey();
+      if (!config?.enabled || !config?.public_key) {
+        setResidentPushSupported(false);
+        setPushState("unsupported");
+        setPushMessage("Push alerts are not configured on the server.");
+        return;
+      }
+
+      const registration = await getOrRegisterServiceWorker();
+      if (!registration?.pushManager) {
+        setResidentPushSupported(false);
+        setPushState("unsupported");
+        return;
+      }
+
+      let nextSubscription = await registration.pushManager.getSubscription();
+      if (!nextSubscription) {
+        nextSubscription = await registration.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: decodeVapidKey(config.public_key),
+        });
+      }
+
+      await api.savePushSubscription(nextSubscription.toJSON());
+      setSubscription(nextSubscription);
+      setResidentPushSupported(true);
+      setPushState("active");
+      setPushMessage("");
+    } catch (error) {
+      setPushState(Notification.permission === "denied" ? "denied" : "inactive");
+      setPushMessage(formatPushActivationError(error));
+    } finally {
+      setPushBusy(false);
+    }
+  }, []);
+
+  async function handleResidentPushDisable() {
+    setPushBusy(true);
+    setPushMessage("");
+    try {
+      const registration = await getOrRegisterServiceWorker();
+      const currentSubscription = subscription || await registration?.pushManager?.getSubscription();
+      if (!currentSubscription) {
+        setSubscription(null);
+        setPushState("inactive");
+        return;
+      }
+
+      const result = await api.removePushSubscription(currentSubscription.endpoint);
+      if (result.should_unsubscribe) {
+        try {
+          await currentSubscription.unsubscribe();
+        } catch {
+          // The resident account row is already removed.
+        }
+        setSubscription(null);
+      } else {
+        setSubscription(currentSubscription);
+      }
+      setPushState("inactive");
+      setPushMessage("");
+    } catch (error) {
+      setPushMessage(error.message || "Could not turn off evacuation alerts.");
+    } finally {
+      setPushBusy(false);
+    }
+  }
+
+  function handleResidentPushToggle() {
+    if (residentPushCanDisable) {
+      handleResidentPushDisable();
+    } else {
+      handleResidentPushEnable();
+    }
+  }
+
   // Disable push notifications
   async function handlePushDisable() {
     setPushBusy(true);
@@ -397,14 +558,10 @@ export default function NotificationCenter({ onSelect }) {
       }
       if (subscription) {
         try {
-          await api.removePushSubscription(subscription.endpoint);
+          const result = await api.removePushSubscription(subscription.endpoint);
+          if (result.should_unsubscribe) await subscription.unsubscribe();
         } catch {
           // ignore backend removal error if already removed
-        }
-        try {
-          await subscription.unsubscribe();
-        } catch {
-          // ignore unsubscribe error
         }
       }
       setSubscription(null);
@@ -509,12 +666,12 @@ export default function NotificationCenter({ onSelect }) {
       const nextList = (current.notifications || []).filter(
         (item) =>
           item.id !== notification.id &&
-          !(
+          (isResidentAudience || !(
             notification.resource_type &&
             notification.resource_id != null &&
             item.resource_type === notification.resource_type &&
             item.resource_id === notification.resource_id
-          )
+          ))
       );
       return {
         ...current,
@@ -527,6 +684,7 @@ export default function NotificationCenter({ onSelect }) {
   async function handleSelect(notification) {
     removeNotificationFromCache(notification);
     setOpen(false);
+    if (isResidentAudience) window.focus();
     if (typeof onSelect === "function") {
       onSelect(notification);
     }
@@ -562,6 +720,9 @@ export default function NotificationCenter({ onSelect }) {
   }
 
   function renderNotificationIcon(notification) {
+    if (notification.resource_type === "evacuation_operation") {
+      return <FontAwesomeIcon icon={faBell} />;
+    }
     if (notification.is_emergency) {
       return <FontAwesomeIcon icon={faTriangleExclamation} />;
     }
@@ -578,7 +739,8 @@ export default function NotificationCenter({ onSelect }) {
   }
 
   const isPushActive = pushState === "active";
-  const showPushPrompt = (!isPushActive && !pushDismissed && pushState !== "unsupported") || justActivated;
+  const showPushPrompt = !isResidentAudience && ((!isPushActive && !pushDismissed && pushState !== "unsupported") || justActivated);
+  const showPushWarning = !isResidentAudience && !isPushActive;
 
   return (
     <>
@@ -586,23 +748,23 @@ export default function NotificationCenter({ onSelect }) {
         <button
           ref={bellRef}
           type="button"
-          className={`notification-bell ${!isPushActive ? "has-push-warning" : ""}`}
-          aria-label={`Notifications${unreadCount ? `, ${unreadCount} unread` : ""}`}
+          className={`notification-bell ${showPushWarning ? "has-push-warning" : ""}`}
+          aria-label={`${isResidentAudience ? "Evacuation alerts" : "Notifications"}${unreadCount ? `, ${unreadCount} unread` : ""}`}
           aria-expanded={open}
           onClick={() => setOpen((value) => !value)}
-          title={!isPushActive ? "Notifications (Push alerts inactive on this device)" : "Notifications"}
+          title={isResidentAudience ? "Evacuation alerts" : (!isPushActive ? "Notifications (Push alerts inactive on this device)" : "Notifications")}
         >
           <FontAwesomeIcon icon={faBell} />
           {unreadCount > 0 && <span className="notification-count">{unreadCount > 99 ? "99+" : unreadCount}</span>}
-          {!isPushActive && unreadCount === 0 && <span className="notification-dot-inactive" title="Push notifications inactive" />}
+          {showPushWarning && unreadCount === 0 && <span className="notification-dot-inactive" title="Push notifications inactive" />}
         </button>
       </div>
 
       {open && panelPosition && createPortal(
-        <section className="notification-panel" style={panelPosition} aria-label="Notifications">
+        <section className="notification-panel" style={panelPosition} aria-label={isResidentAudience ? "Evacuation alerts" : "Notifications"}>
           <header className="notification-panel-head">
             <div className="notification-head-left">
-              <h2>Notifications</h2>
+              <h2>{isResidentAudience ? "Evacuation alerts" : "Notifications"}</h2>
               <span className="notification-unread-pill">{unreadCount} unread</span>
             </div>
             <div className="notification-head-right">
@@ -616,7 +778,7 @@ export default function NotificationCenter({ onSelect }) {
                   Clear all
                 </button>
               )}
-              {isPushActive && (
+              {!isResidentAudience && isPushActive && (
                 <span className="notification-push-badge is-active" title="Push notifications active on this browser">
                   <FontAwesomeIcon icon={faCircleCheck} /> Push Active
                 </span>
@@ -624,7 +786,42 @@ export default function NotificationCenter({ onSelect }) {
             </div>
           </header>
 
-          {/* Push Activation Prompt Banner (Hides once activated) */}
+          {isResidentAudience && residentPushSupported && (
+            <div className="notification-evacuation-push">
+              <div className="notification-evacuation-push-copy">
+                <strong>Evacuation alerts</strong>
+                <span>Get urgent alerts when an evacuation opens, is extended, or closes.</span>
+                <small role="status">
+                  {pushState === "active"
+                    ? "On"
+                    : pushState === "denied"
+                      ? "Blocked in browser settings"
+                      : "Off"}
+                </small>
+              </div>
+              {pushMessage && <span className="notification-push-status" role="status">{pushMessage}</span>}
+              <button
+                type="button"
+                aria-label={
+                  residentPushCanDisable
+                    ? "Disable evacuation alerts"
+                    : "Enable evacuation alerts"
+                }
+                className={`notification-push-toggle ${pushState === "active" ? "" : "is-enable"}`}
+                onClick={handleResidentPushToggle}
+                disabled={pushBusy || pushState === "checking"}
+              >
+                <FontAwesomeIcon icon={pushState === "active" ? faBellSlash : faBell} />
+                {pushBusy
+                  ? pushState === "active" ? "Updating..." : "Activating..."
+                  : residentPushCanDisable
+                    ? "Disable evacuation alerts"
+                    : "Enable evacuation alerts"}
+              </button>
+            </div>
+          )}
+
+          {/* Staff push activation prompt */}
           {showPushPrompt && (
             <div className={`notification-push-banner ${justActivated ? "is-success" : ""}`}>
               {justActivated ? (
@@ -674,7 +871,9 @@ export default function NotificationCenter({ onSelect }) {
 
           <div className="notification-list">
             {notifications.length === 0 ? (
-              <p className="notification-empty">No notifications yet.</p>
+              <p className="notification-empty">
+                {isResidentAudience ? "No evacuation alerts yet." : "No notifications yet."}
+              </p>
             ) : notifications.map((notification) => {
               const isResident = notification.resource_type === "resident_registration" || notification.resource_type === "resident_account";
               return (
@@ -714,7 +913,7 @@ export default function NotificationCenter({ onSelect }) {
             })}
           </div>
 
-          <footer className="notification-panel-footer">
+          {!isResidentAudience && <footer className="notification-panel-footer">
             <div className="notification-sound-row">
               <button
                 type="button"
@@ -746,7 +945,7 @@ export default function NotificationCenter({ onSelect }) {
               </button>
             ) : null}
             {pushMessage && !justActivated && <span className="notification-push-status" role="status">{pushMessage}</span>}
-          </footer>
+          </footer>}
         </section>,
         document.body
       )}

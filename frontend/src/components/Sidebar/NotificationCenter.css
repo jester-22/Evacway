@@ -143,6 +143,36 @@
   border-radius: 999px;
 }
 
+.notification-evacuation-push {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid #f1f5f9;
+  background: #f8fafc;
+}
+
+.notification-evacuation-push-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.notification-evacuation-push-copy strong {
+  color: #0f172a;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.notification-evacuation-push-copy span,
+.notification-evacuation-push-copy small {
+  color: #64748b;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
 /* Push Activation Banner */
 .notification-push-banner {
   display: flex;

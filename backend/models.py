@@ -1018,11 +1018,31 @@ class AdminMfaRecoveryRequest(BaseModel):
 class StaffNotification(BaseModel):
     __tablename__ = 'staff_notifications'
 
+    __table_args__ = (
+        db.CheckConstraint(
+            '(user_id IS NOT NULL AND resident_account_id IS NULL) OR '
+            '(user_id IS NULL AND resident_account_id IS NOT NULL)',
+            name='ck_staff_notifications_single_recipient',
+        ),
+        db.Index(
+            'uq_staff_notifications_resident_event_key',
+            'resident_account_id',
+            'event_key',
+            unique=True,
+        ),
+    )
+
     id = db.Column(db.Integer, primary_key=True)
-    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False, index=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=True, index=True)
+    resident_account_id = db.Column(
+        db.Integer,
+        db.ForeignKey('resident_accounts.id', ondelete='CASCADE'),
+        nullable=True,
+    )
     event_type = db.Column(db.String(32), nullable=False)
     resource_type = db.Column(db.String(24), nullable=False)
     resource_id = db.Column(db.Integer, nullable=False)
+    event_key = db.Column(db.String(192), nullable=True)
     title = db.Column(db.String(120), nullable=False)
     message = db.Column(db.String(240), nullable=False)
     is_emergency = db.Column(db.Boolean, nullable=False, default=False)
@@ -1065,9 +1085,38 @@ class RescueRequest(BaseModel):
 class PushSubscription(BaseModel):
     __tablename__ = 'push_subscriptions'
 
+    __table_args__ = (
+        db.CheckConstraint(
+            '(user_id IS NOT NULL AND resident_account_id IS NULL) OR '
+            '(user_id IS NULL AND resident_account_id IS NOT NULL)',
+            name='ck_push_subscriptions_single_owner',
+        ),
+        db.Index(
+            'uq_push_subscriptions_staff_endpoint',
+            'user_id',
+            'endpoint',
+            unique=True,
+            postgresql_where=db.text('user_id IS NOT NULL'),
+            sqlite_where=db.text('user_id IS NOT NULL'),
+        ),
+        db.Index(
+            'uq_push_subscriptions_resident_endpoint',
+            'resident_account_id',
+            'endpoint',
+            unique=True,
+            postgresql_where=db.text('resident_account_id IS NOT NULL'),
+            sqlite_where=db.text('resident_account_id IS NOT NULL'),
+        ),
+    )
+
     id = db.Column(db.Integer, primary_key=True)
-    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False, index=True)
-    endpoint = db.Column(db.String(2048), nullable=False, unique=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=True, index=True)
+    resident_account_id = db.Column(
+        db.Integer,
+        db.ForeignKey('resident_accounts.id', ondelete='CASCADE'),
+        nullable=True,
+    )
+    endpoint = db.Column(db.String(2048), nullable=False)
     p256dh = db.Column(db.String(255), nullable=False)
     auth = db.Column(db.String(255), nullable=False)
     created_at = db.Column(db.DateTime, nullable=False, default=utc_now)

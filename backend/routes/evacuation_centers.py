@@ -1,11 +1,12 @@
 import io
 import re
-from flask import Blueprint, request, jsonify, Response
+from flask import Blueprint, current_app, request, jsonify, Response
 from sqlalchemy import func, or_
 from sqlalchemy.orm import joinedload
 from collections import defaultdict
 from datetime import date, datetime, time as dtime, timedelta
 from datetime import timezone
+from zoneinfo import ZoneInfo
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from openpyxl.utils import get_column_letter
@@ -39,6 +40,10 @@ from shapely.geometry import mapping, Polygon, MultiPoint, Point
 from flask_jwt_extended import get_jwt_identity
 from utils import get_optional_caller, public_room_payload, role_required
 from services.non_registered_evacuees import center_occupancy, present_counts, table_ready
+from services.notifications import (
+    create_resident_notifications,
+    send_resident_operation_push_notifications,
+)
 
 centers_bp = Blueprint('centers', __name__)
 
@@ -3486,6 +3491,100 @@ def get_evacuation_operations():
     }), 200
 
 
+def _schedule_cutoff_datetime(cutoff_date, cutoff_time):
+    if not cutoff_date:
+        return None
+    try:
+        time_parts = str(cutoff_time or '18:00').split(':')
+        return datetime.combine(
+            cutoff_date,
+            dtime(int(time_parts[0]), int(time_parts[1]) if len(time_parts) > 1 else 0),
+        )
+    except (TypeError, ValueError):
+        return None
+
+
+def _manila_naive_datetime(value):
+    if value is None:
+        return None
+    if value.tzinfo is not None:
+        return value.astimezone(ZoneInfo('Asia/Manila')).replace(tzinfo=None)
+    return value
+
+
+def _operation_cutoff_datetime(operation):
+    schedule_cutoff = _schedule_cutoff_datetime(operation.cutoff_date, operation.cutoff_time)
+    extended_cutoff = _manila_naive_datetime(operation.extended_until)
+    if schedule_cutoff is None:
+        return extended_cutoff
+    if extended_cutoff is None:
+        return schedule_cutoff
+    return max(schedule_cutoff, extended_cutoff)
+
+
+def _send_resident_operation_notifications(events):
+    for event_type, operation, deadline in events:
+        try:
+            operation_name = operation.event_name or 'Evacuation Operation'
+            if event_type == 'evacuation_opened':
+                title = 'Evacuation open'
+                message = f'{operation_name}: evacuation is now open. Open EvacWay to find your center.'
+                event_key = f'evacuation:{operation.id}:opened'
+            elif event_type == 'evacuation_extended':
+                local_deadline = _manila_naive_datetime(deadline)
+                if not local_deadline:
+                    continue
+                message_time = local_deadline.strftime('%B %d, %Y at %I:%M %p')
+                title = 'Evacuation extended'
+                message = f'{operation_name}: now open until {message_time}.'
+                event_key = (
+                    f'evacuation:{operation.id}:extended:{int(operation.extension_count or 0)}:'
+                    f'{local_deadline.strftime("%Y%m%dT%H%M")}'
+                )
+            elif event_type == 'evacuation_closed':
+                title = 'Evacuation closed'
+                message = f'{operation_name} has ended.'
+                event_key = f'evacuation:{operation.id}:closed'
+            else:
+                continue
+
+            notifications = create_resident_notifications(
+                event_type=event_type,
+                operation_id=operation.id,
+                title=title,
+                message=message,
+                event_key=event_key,
+            )
+            push_notifications = [
+                {
+                    'id': notification.id,
+                    'resident_account_id': notification.resident_account_id,
+                    'event_type': notification.event_type,
+                    'resource_type': notification.resource_type,
+                    'title': notification.title,
+                    'message': notification.message,
+                }
+                for notification in notifications
+            ]
+            db.session.commit()
+            if push_notifications:
+                try:
+                    send_resident_operation_push_notifications(push_notifications)
+                except Exception:
+                    current_app.logger.exception(
+                        'Could not send resident %s push for evacuation operation %s',
+                        event_type,
+                        getattr(operation, 'id', None),
+                    )
+        except Exception:
+            db.session.rollback()
+            current_app.logger.exception(
+                'Could not create resident %s notification for evacuation operation %s',
+                event_type,
+                getattr(operation, 'id', None),
+            )
+            continue
+
 @centers_bp.route('/api/evacuation-centers/schedule', methods=['GET', 'POST', 'PUT'])
 @role_required('admin', 'lgu_personnel')
 def manage_evacuation_schedule():
@@ -3690,10 +3789,13 @@ def manage_evacuation_schedule():
         .order_by(EvacuationOperation.id.desc())
         .all()
     )
+    resident_notification_events = []
 
     if start_new_op:
         if non_concluded_ops:
             for old_op in non_concluded_ops:
+                if old_op.status == 'active':
+                    resident_notification_events.append(('evacuation_closed', old_op, None))
                 _snapshot_active_checkins_to_operation(old_op)
                 old_op.status = 'concluded'
                 old_op.concluded_at = utc_now()
@@ -3726,6 +3828,7 @@ def manage_evacuation_schedule():
             created_by_user_id=current_uid
         )
         db.session.add(target_op)
+        resident_notification_events.append(('evacuation_opened', target_op, None))
     elif evac_status == 'closed':
         if non_concluded_ops:
             primary_op = non_concluded_ops[0]
@@ -3738,6 +3841,8 @@ def manage_evacuation_schedule():
                 primary_op.cutoff_date = parsed_cutoff_date
             primary_op.cutoff_time = raw_cutoff_time
             for old_op in non_concluded_ops:
+                if old_op.status == 'active':
+                    resident_notification_events.append(('evacuation_closed', old_op, None))
                 _snapshot_active_checkins_to_operation(old_op)
                 old_op.status = 'concluded'
                 old_op.concluded_at = utc_now()
@@ -3781,6 +3886,8 @@ def manage_evacuation_schedule():
     elif parsed_date:
         if non_concluded_ops:
             target_op = non_concluded_ops[0]
+            previous_status = target_op.status
+            previous_cutoff = _operation_cutoff_datetime(target_op)
             if event_name:
                 target_op.event_name = event_name
             target_op.open_date = parsed_date
@@ -3788,6 +3895,11 @@ def manage_evacuation_schedule():
             target_op.cutoff_date = parsed_cutoff_date or parsed_date
             target_op.cutoff_time = raw_cutoff_time
             target_op.status = 'active'
+            new_cutoff = _operation_cutoff_datetime(target_op)
+            if previous_status != 'active':
+                resident_notification_events.append(('evacuation_opened', target_op, None))
+            elif new_cutoff and (previous_cutoff is None or new_cutoff > previous_cutoff):
+                resident_notification_events.append(('evacuation_extended', target_op, new_cutoff))
         else:
             target_op = EvacuationOperation(
                 center_id=int(center_id_target) if str(center_id_target).strip() != 'all' else None,
@@ -3800,8 +3912,10 @@ def manage_evacuation_schedule():
                 created_by_user_id=current_uid
             )
             db.session.add(target_op)
+            resident_notification_events.append(('evacuation_opened', target_op, None))
 
     db.session.commit()
+    _send_resident_operation_notifications(resident_notification_events)
 
     return jsonify({
         "message": f"Evacuation schedule saved for {updated_count} center(s).",
@@ -3900,11 +4014,17 @@ def extend_evacuation_schedule():
 
     # Synchronize extension on active operations
     active_ops = EvacuationOperation.query.filter_by(status='active').all()
+    resident_notification_events = []
+    local_new_dt = _manila_naive_datetime(new_dt)
     for op in active_ops:
+        previous_cutoff = _operation_cutoff_datetime(op)
         op.extended_until = new_dt
         op.extension_count = (op.extension_count or 0) + 1
+        if local_new_dt and (previous_cutoff is None or local_new_dt > previous_cutoff):
+            resident_notification_events.append(('evacuation_extended', op, local_new_dt))
 
     db.session.commit()
+    _send_resident_operation_notifications(resident_notification_events)
 
     return jsonify({
         "success": True,

@@ -3801,6 +3801,13 @@
     gap: 6px;
   }
 
+  .top-bar-actions .notification-bell {
+    width: 36px;
+    height: 36px;
+    min-width: 36px;
+    min-height: 36px;
+  }
+
   .user-greeting-pill {
     padding: 3px 8px;
     font-size: 11px;

@@ -263,6 +263,7 @@ export default function AdminMap() {
   const deepLinkedLng = searchParams.get("lng");
   const deepLinkedHazardId = searchParams.get("hazard");
   const deepLinkedRescueId = searchParams.get("rescue");
+  const deepLinkedHighlight = searchParams.get("highlight") === "1";
   const deepLinkedType = searchParams.get("type");
   const deepLinkedBarangay = searchParams.get("barangay");
   const deepLinkedStatus = (searchParams.get("status") || "").toLowerCase();
@@ -2003,6 +2004,7 @@ export default function AdminMap() {
           rescue: matchedRescueRequest || null,
           label,
           noPin: hasLiveIcon,
+          highlight: deepLinkedHighlight,
           requestedAt: Date.now(),
         });
       }
@@ -2015,6 +2017,7 @@ export default function AdminMap() {
     deepLinkedLng,
     deepLinkedHazardId,
     deepLinkedRescueId,
+    deepLinkedHighlight,
     deepLinkedType,
     deepLinkedBarangay,
     deepLinkedStatus,

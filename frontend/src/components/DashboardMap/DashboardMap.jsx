@@ -1089,7 +1089,7 @@ function DashboardMap({
     const isNewRequest =
       !requestedAt || requestedAt !== lastFocusRequestedAtRef.current;
 
-    if (isNewRequest && !isSameLocation) {
+    if (isNewRequest && (!isSameLocation || focusLocation.highlight)) {
       if (requestedAt) lastFocusRequestedAtRef.current = requestedAt;
       map.flyTo({
         center: [longitude, latitude],
@@ -1120,7 +1120,13 @@ function DashboardMap({
         return String(r?.id) === String(focusLocation.rescueId) && statusKey !== "resolved";
       })
     );
-    if (!focusLocation.label || focusLocation.noPin === true || focusedHazardHasIcon || focusedRescueHasIcon) {
+    if (
+      focusLocation.highlight ||
+      !focusLocation.label ||
+      focusLocation.noPin === true ||
+      focusedHazardHasIcon ||
+      focusedRescueHasIcon
+    ) {
       return;
     }
 
@@ -1189,6 +1195,14 @@ function DashboardMap({
   // Auto-open the popup modal when navigating via "View on Map" for a hazard report or rescue request
   useEffect(() => {
     const map = mapRef.current;
+    if (focusLocation?.highlight) {
+      autoOpenedFocusRef.current = null;
+      if (currentHazardPopupRef.current) {
+        currentHazardPopupRef.current.remove();
+        currentHazardPopupRef.current = null;
+      }
+      return;
+    }
     if (!focusLocation?.hazardId && !focusLocation?.rescueId) {
       autoOpenedFocusRef.current = null;
       return;
@@ -1275,6 +1289,7 @@ function DashboardMap({
     }
   }, [
     mapLoaded,
+    focusLocation?.highlight,
     focusLocation?.hazardId,
     focusLocation?.rescueId,
     focusLocation?.report,
@@ -2550,6 +2565,69 @@ function DashboardMap({
     };
   }, [mapLoaded, filteredReports, roads, isDrawing, drawMode, popupOptions, styleVersion]);
 
+  // Pulse the existing rendered hazard icon for View on map deep links.
+  useEffect(() => {
+    const map = mapRef.current;
+    const hazardId = focusLocation?.highlight ? focusLocation.hazardId : null;
+    if (!map || !mapLoaded || hazardId == null) return;
+
+    const layerIds = ["admin-hazard-reports-layer", "admin-hazard-reports-layer-compact"];
+    const baseSizes = new Map();
+    const setFocusScale = (scale) => {
+      layerIds.forEach((layerId) => {
+        try {
+          if (!map.getLayer(layerId)) return;
+
+          if (!baseSizes.has(layerId)) {
+            const baseSize = map.getLayoutProperty(layerId, "icon-size");
+            if (typeof baseSize !== "number") return;
+            baseSizes.set(layerId, baseSize);
+          }
+
+          const baseSize = baseSizes.get(layerId);
+          map.setLayoutProperty(layerId, "icon-size", [
+            "case",
+            ["==", ["to-string", ["get", "id"]], String(hazardId)],
+            baseSize * scale,
+            baseSize,
+          ]);
+        } catch {
+          // The map style may be reloaded or removed while this pulse is being cleaned up.
+        }
+      });
+    };
+
+    const restoreBaseSizes = () => {
+      baseSizes.forEach((baseSize, layerId) => {
+        try {
+          if (map.getLayer(layerId)) {
+            map.setLayoutProperty(layerId, "icon-size", baseSize);
+          }
+        } catch {
+          // The map has already been removed; there is no style left to restore.
+        }
+      });
+    };
+
+    const prefersReducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    setFocusScale(prefersReducedMotion ? 1.25 : 1.3);
+
+    if (prefersReducedMotion) {
+      return restoreBaseSizes;
+    }
+
+    let expanded = true;
+    const intervalId = window.setInterval(() => {
+      expanded = !expanded;
+      setFocusScale(expanded ? 1.3 : 1);
+    }, 650);
+
+    return () => {
+      window.clearInterval(intervalId);
+      restoreBaseSizes();
+    };
+  }, [mapLoaded, focusLocation?.highlight, focusLocation?.hazardId, filteredReports, styleVersion]);
+
   /*
    * Active rescue request markers (Admin / LGU staff map)
    */
@@ -2586,7 +2664,9 @@ function DashboardMap({
 
       const el = document.createElement("button");
       el.type = "button";
-      el.className = `evacway-rescue-marker ${meta.cls}`;
+      const isFocusedRescue =
+        focusLocation?.highlight && String(focusLocation.rescueId) === String(rescue.id);
+      el.className = `evacway-rescue-marker ${meta.cls}${isFocusedRescue ? " is-view-map-highlighted" : ""}`;
       el.setAttribute(
         "aria-label",
         `Rescue request (${meta.label}): ${requesterName}`
@@ -2664,7 +2744,7 @@ function DashboardMap({
         } catch {}
       });
     };
-  }, [mapLoaded, rescueRequests, isDrawing, drawMode, onRescueAction, styleVersion]);
+  }, [mapLoaded, rescueRequests, isDrawing, drawMode, onRescueAction, styleVersion, focusLocation?.highlight, focusLocation?.rescueId]);
 
   /*
    * Pending hazard reports awaiting staff review (Admin / LGU staff map)
@@ -2699,7 +2779,9 @@ function DashboardMap({
 
       const el = document.createElement("button");
       el.type = "button";
-      el.className = "evacway-pending-hazard-marker";
+      const isFocusedHazard =
+        focusLocation?.highlight && String(focusLocation.hazardId) === idStr;
+      el.className = `evacway-pending-hazard-marker${isFocusedHazard ? " is-view-map-highlighted" : ""}`;
       el.setAttribute(
         "aria-label",
         `Hazard report needs review: ${reportType}`
@@ -2767,7 +2849,7 @@ function DashboardMap({
         } catch {}
       });
     };
-  }, [mapLoaded, pendingHazardReports, isDrawing, drawMode, popupOptions, styleVersion]);
+  }, [mapLoaded, pendingHazardReports, isDrawing, drawMode, popupOptions, styleVersion, focusLocation?.highlight, focusLocation?.hazardId]);
 
   /*
    * Evacuation centers

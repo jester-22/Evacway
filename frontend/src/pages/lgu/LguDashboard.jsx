@@ -190,6 +190,7 @@ function LguDashboard() {
       lat: String(lat),
       lng: String(lng),
     });
+    query.set("highlight", "1");
     if (item.id) {
       if (item.request_status || item.number_of_people !== undefined || item.people_count !== undefined) {
         query.set("rescue", String(item.id));

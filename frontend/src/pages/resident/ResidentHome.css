@@ -4256,6 +4256,11 @@
   font-weight: 700;
 }
 
+.nav-bar-rerouting {
+  color: var(--primary, #2563eb);
+  font-weight: 700;
+}
+
 .nav-blocked-road-warning {
   position: absolute;
   top: 136px;
@@ -5028,6 +5033,7 @@
   align-items: flex-end;
   justify-content: center;
   pointer-events: none;
+  z-index: 30;
 }
 
 .nav-user-pulse-ring {

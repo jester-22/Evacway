@@ -384,6 +384,127 @@ function ensureArrowImage(map) {
   }
 }
 
+const NAV_CONNECTOR_SOURCE_ID = "evacuation-route-connector";
+const NAV_CONNECTOR_LAYER_ID = "evacuation-route-connector";
+const NAV_CONNECTOR_GAP_METERS = 5;
+const NAV_MAX_GPS_ACCURACY_METERS = 50;
+const NAV_LOW_PASS_NEW_WEIGHT = 0.6;
+const NAV_LOW_PASS_PREV_WEIGHT = 0.4;
+const NAV_OFF_ROUTE_THRESHOLD_METERS = 25;
+const NAV_IMMEDIATE_REROUTE_METERS = 60;
+const NAV_OFF_ROUTE_CONSECUTIVE_READINGS = 2;
+const NAV_REROUTE_COOLDOWN_MS = 5000;
+const NAV_REROUTE_CONNECTOR_HOLD_MS = 4000;
+const NAV_AUTO_FOLLOW_RESUME_MS = 10000;
+
+function removeRouteConnector(map) {
+  if (!map) return;
+  try {
+    if (typeof map.isStyleLoaded === "function" && !map.isStyleLoaded()) return;
+    if (map.getLayer(NAV_CONNECTOR_LAYER_ID)) {
+      map.removeLayer(NAV_CONNECTOR_LAYER_ID);
+    }
+    if (map.getSource(NAV_CONNECTOR_SOURCE_ID)) {
+      map.removeSource(NAV_CONNECTOR_SOURCE_ID);
+    }
+  } catch {
+    // Ignore cleanup errors if map/style is tearing down
+  }
+}
+
+function updateRouteConnector(map, coords) {
+  if (!map) return;
+  try {
+    if (typeof map.isStyleLoaded === "function" && !map.isStyleLoaded()) return;
+    if (!Array.isArray(coords) || coords.length < 2) {
+      removeRouteConnector(map);
+      return;
+    }
+
+    const geojson = {
+      type: "Feature",
+      geometry: {
+        type: "LineString",
+        coordinates: coords,
+      },
+      properties: {},
+    };
+
+    const existingSource = map.getSource(NAV_CONNECTOR_SOURCE_ID);
+    if (existingSource) {
+      existingSource.setData(geojson);
+    } else {
+      map.addSource(NAV_CONNECTOR_SOURCE_ID, {
+        type: "geojson",
+        data: geojson,
+      });
+    }
+
+    if (!map.getLayer(NAV_CONNECTOR_LAYER_ID)) {
+      const beforeLayerId = map.getLayer("evacuation-route-arrows-0")
+        ? "evacuation-route-arrows-0"
+        : map.getLayer("resident-hazard-reports-layer-compact")
+          ? "resident-hazard-reports-layer-compact"
+          : undefined;
+
+      map.addLayer(
+        {
+          id: NAV_CONNECTOR_LAYER_ID,
+          type: "line",
+          source: NAV_CONNECTOR_SOURCE_ID,
+          layout: {
+            "line-cap": "round",
+            "line-join": "round",
+          },
+          paint: {
+            "line-color": "#60a5fa",
+            "line-width": 4,
+            "line-opacity": 0.95,
+            "line-dasharray": [2, 2],
+          },
+        },
+        beforeLayerId
+      );
+    }
+  } catch {
+    // Ignore errors while map style is reloading
+  }
+}
+
+function setRouteLayersDimmed(map, dimmed) {
+  if (!map) return;
+  try {
+    if (typeof map.isStyleLoaded === "function" && !map.isStyleLoaded()) return;
+    if (map.getLayer("evacuation-route-line")) {
+      map.setPaintProperty("evacuation-route-line", "line-opacity", dimmed ? 0.4 : 1.0);
+    }
+    if (map.getLayer("evacuation-route-casing")) {
+      map.setPaintProperty("evacuation-route-casing", "line-opacity", dimmed ? 0.4 : 0.95);
+    }
+    for (let k = 0; k < 4; k++) {
+      if (map.getLayer(`evacuation-route-arrows-${k}`)) {
+        map.setPaintProperty(`evacuation-route-arrows-${k}`, "icon-opacity", dimmed ? 0.35 : 0.85);
+      }
+    }
+  } catch {
+    // Ignore if layers aren't mounted yet
+  }
+}
+
+function convertStartLegToLngLat(startLeg) {
+  if (!Array.isArray(startLeg) || startLeg.length < 2) return [];
+  const coords = [];
+  for (const pt of startLeg) {
+    if (!Array.isArray(pt) || pt.length < 2) continue;
+    const lat = Number(pt[0]);
+    const lng = Number(pt[1]);
+    if (Number.isFinite(lat) && Number.isFinite(lng)) {
+      coords.push([lng, lat]);
+    }
+  }
+  return coords.length >= 2 ? coords : [];
+}
+
 function createNavigationArrowMarker() {
   const container = document.createElement("div");
   container.className = "nav-user-marker";
@@ -1796,9 +1917,14 @@ const ResidentHome = () => {
   const reroutingRef = useRef(false);
   const [isPannedAway, setIsPannedAway] = useState(false);
   const autoFollowRef = useRef(true);
+  const autoFollowResumeTimerRef = useRef(null);
   const consecutiveOffRouteRef = useRef(0);
   const offRouteSinceRef = useRef(null);
   const previousLocationRef = useRef(null);
+  const smoothedDisplayLocationRef = useRef(null);
+  const rerouteConnectorUntilRef = useRef(0);
+  const rerouteStartLegRef = useRef(null);
+  const [isRerouting, setIsRerouting] = useState(false);
   const lastHeadingRef = useRef(0);
   const liveUserLocationRef = useRef(null);
   const userMarkerElementRef = useRef(null);
@@ -1972,6 +2098,10 @@ const ResidentHome = () => {
 
   useEffect(() => () => {
     navigationActiveRef.current = false;
+    if (autoFollowResumeTimerRef.current) {
+      window.clearTimeout(autoFollowResumeTimerRef.current);
+      autoFollowResumeTimerRef.current = null;
+    }
     if (navigationWatchIdRef.current != null && navigator.geolocation) {
       navigator.geolocation.clearWatch(navigationWatchIdRef.current);
     }
@@ -4111,6 +4241,18 @@ const ResidentHome = () => {
       return;
     }
 
+    const applyArrowHeading = (element, headingDeg) => {
+      if (!element) return;
+      const rotor = element.querySelector(".nav-user-arrow-rotor");
+      if (!rotor) return;
+      const mapBearing = typeof map.getBearing === "function" ? map.getBearing() : 0;
+      const resolvedHeading = Number.isFinite(Number(headingDeg))
+        ? Number(headingDeg)
+        : (lastHeadingRef.current || 0);
+      const relativeDeg = (((resolvedHeading - mapBearing) % 360) + 360) % 360;
+      rotor.style.transform = `rotate(${relativeDeg}deg)`;
+    };
+
     const oldMarker = routeMarkersRef.current.find(
       (marker) => marker.__isUserMarker
     );
@@ -4122,6 +4264,7 @@ const ResidentHome = () => {
           markerAnimationCleanupRef.current();
           markerAnimationCleanupRef.current = null;
         }
+        applyArrowHeading(userMarkerElementRef.current || oldMarker.getElement(), myLocation.heading);
         markerAnimationCleanupRef.current = animateLocationTransition({
           map,
           marker: oldMarker,
@@ -4130,7 +4273,7 @@ const ResidentHome = () => {
           toLng: userCoordinates[0],
           toLat: userCoordinates[1],
           fromAccuracy: accuracyCircleStateRef.current?.accuracy || 30,
-          toAccuracy: Math.min(myLocation.accuracy || 30, 80),
+          toAccuracy: Math.min(myLocation.accuracy || 30, 50),
           duration: 300,
         });
         accuracyCircleStateRef.current = myLocation;
@@ -4160,6 +4303,11 @@ const ResidentHome = () => {
         ? createNavigationArrowMarker()
         : createMyLocationMarker();
 
+      if (navigationActive) {
+        markerElement.style.zIndex = "30";
+        applyArrowHeading(markerElement, myLocation.heading);
+      }
+
       userMarkerElementRef.current = markerElement;
 
       const popup = new mapboxgl.Popup({
@@ -4181,6 +4329,10 @@ const ResidentHome = () => {
         .setPopup(popup)
         .addTo(map);
 
+      if (navigationActive && marker.getElement?.()) {
+        marker.getElement().style.zIndex = "30";
+      }
+
       marker.__isUserMarker = true;
       marker.__navMode = navigationActive;
 
@@ -4191,7 +4343,7 @@ const ResidentHome = () => {
           map,
           userCoordinates[0],
           userCoordinates[1],
-          navigationActive ? Math.min(myLocation.accuracy || 30, 80) : (myLocation.accuracy || 30)
+          navigationActive ? Math.min(myLocation.accuracy || 30, 50) : (myLocation.accuracy || 30)
         );
       } else {
         removeAccuracyCircle(map);
@@ -4230,6 +4382,7 @@ const ResidentHome = () => {
         }
       }
       if (map.getLayer("evacuation-route-arrows")) map.removeLayer("evacuation-route-arrows");
+      if (map.getLayer(NAV_CONNECTOR_LAYER_ID)) map.removeLayer(NAV_CONNECTOR_LAYER_ID);
       if (map.getLayer(layerId)) map.removeLayer(layerId);
       if (map.getLayer(casingLayerId)) map.removeLayer(casingLayerId);
       if (map.getLayer(walkedLayerId)) map.removeLayer(walkedLayerId);
@@ -4238,6 +4391,7 @@ const ResidentHome = () => {
       if (map.getSource("evacuation-route-arrows-source")) {
         map.removeSource("evacuation-route-arrows-source");
       }
+      if (map.getSource(NAV_CONNECTOR_SOURCE_ID)) map.removeSource(NAV_CONNECTOR_SOURCE_ID);
       if (map.getSource(sourceId)) map.removeSource(sourceId);
       if (map.getSource(walkedSourceId)) map.removeSource(walkedSourceId);
     } catch (err) {
@@ -4256,16 +4410,24 @@ const ResidentHome = () => {
       return;
     }
 
-    const liveOrigin =
-      navigationActiveRef.current && liveUserLocationRef.current
-        ? [liveUserLocationRef.current.lat, liveUserLocationRef.current.lng]
-        : null;
+    const activeUserLoc = navigationActiveRef.current
+      ? (smoothedDisplayLocationRef.current || liveUserLocationRef.current)
+      : null;
+    const liveOrigin = activeUserLoc ? [activeUserLoc.lat, activeUserLoc.lng] : null;
     const { startLatLng, entranceLatLng } = getRouteEndpoints(route, liveOrigin);
     const roadLockedCoordinates = buildRoadLockedRouteLngLat(route.route, entranceLatLng);
-    const routeCoordinates =
+    let routeCoordinates =
       roadLockedCoordinates.length >= 2
         ? roadLockedCoordinates
         : buildConnectedRouteLngLat(route.route, startLatLng, entranceLatLng);
+
+    if (navigationActiveRef.current && liveOrigin && routeCoordinates.length > 0) {
+      const userLngLat = [liveOrigin[1], liveOrigin[0]];
+      const firstPt = routeCoordinates[0];
+      if (!firstPt || getDistanceMeters(liveOrigin, [firstPt[1], firstPt[0]]) > 0.5) {
+        routeCoordinates = [userLngLat, ...routeCoordinates];
+      }
+    }
 
     if (routeCoordinates.length === 0) {
       setRouteError("The evacuation route contains invalid coordinates.");
@@ -4387,6 +4549,23 @@ const ResidentHome = () => {
         });
       }
 
+      // Restore post-reroute dashed connector if still active during navigation
+      if (navigationActiveRef.current) {
+        const nowConnector = Date.now();
+        if (nowConnector < rerouteConnectorUntilRef.current && Array.isArray(rerouteStartLegRef.current) && rerouteStartLegRef.current.length >= 2) {
+          updateRouteConnector(map, rerouteStartLegRef.current);
+        } else if (liveOrigin && roadLockedCoordinates.length > 0) {
+          const nearestStart = roadLockedCoordinates[0];
+          const gapMeters = getDistanceMeters(liveOrigin, [nearestStart[1], nearestStart[0]]);
+          if (gapMeters > NAV_CONNECTOR_GAP_METERS) {
+            updateRouteConnector(map, [[liveOrigin[1], liveOrigin[0]], nearestStart]);
+          }
+        }
+        if (reroutingRef.current) {
+          setRouteLayersDimmed(map, true);
+        }
+      }
+
       if (map.getLayer("evacway-entrances-circle")) {
         try {
           map.moveLayer("evacway-entrances-circle");
@@ -4491,6 +4670,8 @@ const ResidentHome = () => {
           if (map.getSource("evacuation-route-arrows-source")) {
             map.removeSource("evacuation-route-arrows-source");
           }
+          if (map.getLayer(NAV_CONNECTOR_LAYER_ID)) map.removeLayer(NAV_CONNECTOR_LAYER_ID);
+          if (map.getSource(NAV_CONNECTOR_SOURCE_ID)) map.removeSource(NAV_CONNECTOR_SOURCE_ID);
           if (map.getLayer(layerId)) map.removeLayer(layerId);
           if (map.getLayer(casingLayerId)) map.removeLayer(casingLayerId);
           if (map.getLayer(walkedLayerId)) map.removeLayer(walkedLayerId);
@@ -4822,29 +5003,93 @@ const ResidentHome = () => {
     handleFindRoute(route._requestedCenterId ?? null);
   }, [route, routeSafetySignature, findingRoute, navigationActive, handleFindRoute]);
 
-  // Listen for user map drag to pause auto-following and show recenter button
+  // Listen for user map drag/interaction to pause auto-following, show Re-center,
+  // automatically re-enable auto-follow after 10s of inactivity, and keep the arrow rotated.
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
+
+    const clearResumeTimer = () => {
+      if (autoFollowResumeTimerRef.current) {
+        window.clearTimeout(autoFollowResumeTimerRef.current);
+        autoFollowResumeTimerRef.current = null;
+      }
+    };
+
+    const scheduleAutoFollowResume = () => {
+      clearResumeTimer();
+      autoFollowResumeTimerRef.current = window.setTimeout(() => {
+        autoFollowResumeTimerRef.current = null;
+        if (!navigationActiveRef.current) return;
+        autoFollowRef.current = true;
+        setIsPannedAway(false);
+        const liveMap = mapRef.current;
+        const loc = smoothedDisplayLocationRef.current || liveUserLocationRef.current;
+        if (liveMap && loc) {
+          liveMap.easeTo({
+            center: [loc.lng, loc.lat],
+            pitch: 0,
+            bearing: lastHeadingRef.current || 0,
+            duration: 500,
+          });
+        }
+      }, NAV_AUTO_FOLLOW_RESUME_MS);
+    };
 
     function handleDragStart() {
       if (navigationActiveRef.current) {
         setIsPannedAway(true);
         autoFollowRef.current = false;
+        scheduleAutoFollowResume();
       }
     }
 
+    function handleUserMapActivity() {
+      if (navigationActiveRef.current && !autoFollowRef.current) {
+        scheduleAutoFollowResume();
+      }
+    }
+
+    function handleMapRotate() {
+      if (!navigationActiveRef.current) return;
+      const rotor = userMarkerElementRef.current?.querySelector(".nav-user-arrow-rotor");
+      if (!rotor) return;
+      const mapBearing = typeof map.getBearing === "function" ? map.getBearing() : 0;
+      const relativeDeg = ((((lastHeadingRef.current || 0) - mapBearing) % 360) + 360) % 360;
+      rotor.style.transform = `rotate(${relativeDeg}deg)`;
+    }
+
     map.on("dragstart", handleDragStart);
+    map.on("drag", handleUserMapActivity);
+    map.on("zoomstart", handleUserMapActivity);
+    map.on("rotatestart", handleUserMapActivity);
+    map.on("pitchstart", handleUserMapActivity);
+    map.on("touchstart", handleUserMapActivity);
+    map.on("wheel", handleUserMapActivity);
+    map.on("rotate", handleMapRotate);
+
     return () => {
+      clearResumeTimer();
       map.off("dragstart", handleDragStart);
+      map.off("drag", handleUserMapActivity);
+      map.off("zoomstart", handleUserMapActivity);
+      map.off("rotatestart", handleUserMapActivity);
+      map.off("pitchstart", handleUserMapActivity);
+      map.off("touchstart", handleUserMapActivity);
+      map.off("wheel", handleUserMapActivity);
+      map.off("rotate", handleMapRotate);
     };
   }, [mapLoaded]);
 
   const handleRecenter = () => {
+    if (autoFollowResumeTimerRef.current) {
+      window.clearTimeout(autoFollowResumeTimerRef.current);
+      autoFollowResumeTimerRef.current = null;
+    }
     setIsPannedAway(false);
     autoFollowRef.current = true;
     const map = mapRef.current;
-    const loc = liveUserLocationRef.current || myLocation;
+    const loc = smoothedDisplayLocationRef.current || liveUserLocationRef.current || myLocation;
     if (map && loc) {
       map.easeTo({
         center: [loc.lng, loc.lat],
@@ -4863,11 +5108,20 @@ const ResidentHome = () => {
     setIsPannedAway(false);
     setNavPillExpanded(false);
     autoFollowRef.current = true;
+    if (autoFollowResumeTimerRef.current) {
+      window.clearTimeout(autoFollowResumeTimerRef.current);
+      autoFollowResumeTimerRef.current = null;
+    }
     setLostSignal(false);
+    setIsRerouting(false);
+    reroutingRef.current = false;
     blockedRoadWarningRef.current = null;
     setBlockedRoadWarning(null);
     offRouteSinceRef.current = null;
     consecutiveOffRouteRef.current = 0;
+    smoothedDisplayLocationRef.current = null;
+    rerouteConnectorUntilRef.current = 0;
+    rerouteStartLegRef.current = null;
 
     if (navigationWatchIdRef.current != null && navigator.geolocation) {
       navigator.geolocation.clearWatch(navigationWatchIdRef.current);
@@ -4877,6 +5131,8 @@ const ResidentHome = () => {
     const map = mapRef.current;
     if (map) {
       removeAccuracyCircle(map);
+      removeRouteConnector(map);
+      setRouteLayersDimmed(map, false);
       // Restore full route on map if route exists
       const latestRoute = routeDataRef.current || route;
       if (latestRoute && Array.isArray(latestRoute.route) && map.isStyleLoaded()) {
@@ -4959,6 +5215,8 @@ const ResidentHome = () => {
     unlockAlertAudio();
     blockedRoadWarningRef.current = null;
     setBlockedRoadWarning(null);
+    setIsRerouting(false);
+    reroutingRef.current = false;
     navigationActiveRef.current = true;
     setNavigationActive(true);
     setNavigationStatus("Starting navigation...");
@@ -4966,10 +5224,19 @@ const ResidentHome = () => {
     consecutiveOffRouteRef.current = 0;
     offRouteSinceRef.current = null;
     lastBatteryThrottleRef.current = null;
+    smoothedDisplayLocationRef.current = myLocation
+      ? { lat: myLocation.lat, lng: myLocation.lng }
+      : null;
+    rerouteConnectorUntilRef.current = 0;
+    rerouteStartLegRef.current = null;
+    if (autoFollowResumeTimerRef.current) {
+      window.clearTimeout(autoFollowResumeTimerRef.current);
+      autoFollowResumeTimerRef.current = null;
+    }
     autoFollowRef.current = true;
     setIsPannedAway(false);
 
-    // Initial flat camera: Pitch 0, Bearing 0 (North-up)
+    // Initial flat camera: Pitch 0, Bearing 0 (North-up) + immediate route-to-user connection
     const map = mapRef.current;
     if (map && myLocation) {
       map.easeTo({
@@ -4979,6 +5246,50 @@ const ResidentHome = () => {
         bearing: 0,
         duration: 600,
       });
+
+      if (map.isStyleLoaded() && Array.isArray(currentRoute?.route) && currentRoute.route.length > 0) {
+        const { entranceLatLng: startEntranceLatLng } = getRouteEndpoints(currentRoute);
+        const startSnap = snapAndTrimRoutePolyline(
+          [myLocation.lat, myLocation.lng],
+          currentRoute.route,
+          { entranceLatLng: startEntranceLatLng }
+        );
+        const startRest =
+          startSnap.remainingPoints.length > 1
+            ? startSnap.remainingPoints.slice(1)
+            : currentRoute.route.slice(startSnap.segmentIndex + 1);
+        const startConnectedPoints =
+          startSnap.distanceToRoute > ON_ROUTE_SNAP_THRESHOLD_METERS &&
+          Array.isArray(startSnap.snappedPoint) &&
+          startSnap.snappedPoint.length >= 2
+            ? [[myLocation.lat, myLocation.lng], startSnap.snappedPoint, ...startRest]
+            : [[myLocation.lat, myLocation.lng], ...startRest];
+        let startCoords = buildRoadLockedRouteLngLat(startConnectedPoints, startEntranceLatLng);
+        if (startCoords.length >= 2) {
+          startCoords = [[myLocation.lng, myLocation.lat], ...startCoords.slice(1)];
+          map.getSource("evacuation-route")?.setData({
+            type: "Feature",
+            geometry: { type: "LineString", coordinates: startCoords },
+            properties: {},
+          });
+          map.getSource("evacuation-route-arrows-source")?.setData({
+            type: "FeatureCollection",
+            features: generateRouteArrowPoints(startCoords, 50),
+          });
+        }
+        if (
+          startSnap.distanceToRoute > NAV_CONNECTOR_GAP_METERS &&
+          Array.isArray(startSnap.snappedPoint) &&
+          startSnap.snappedPoint.length >= 2
+        ) {
+          updateRouteConnector(map, [
+            [myLocation.lng, myLocation.lat],
+            [startSnap.snappedPoint[1], startSnap.snappedPoint[0]],
+          ]);
+        } else {
+          removeRouteConnector(map);
+        }
+      }
     }
 
     if (Array.isArray(currentRoute?.route) && currentRoute.route.length >= 2) {
@@ -5003,8 +5314,8 @@ const ResidentHome = () => {
 
         const now = Date.now();
 
-        // GPS Noise Filtering: ignore incoming GPS updates with poor accuracy (> 25 meters)
-        if (!isAcceptableGpsAccuracy(rawAccuracy)) {
+        // GPS Noise Filtering: ignore incoming GPS updates with poor accuracy (> 50 meters)
+        if (!isAcceptableGpsAccuracy(rawAccuracy, NAV_MAX_GPS_ACCURACY_METERS)) {
           return;
         }
         lastGoodReadingTimeRef.current = now;
@@ -5070,10 +5381,58 @@ const ResidentHome = () => {
           userHeading: movementHeading ?? lastHeadingRef.current,
           entranceLatLng: effectiveEntranceLatLng,
         });
-        const connectedRemainingCoords =
-          snap.remainingLngLat.length >= 2
-            ? snap.remainingLngLat
-            : buildRoadLockedRouteLngLat(routePoints, effectiveEntranceLatLng);
+
+        // Snap displayed marker to route ONLY within 20 m; beyond 20 m show raw GPS position.
+        const shouldSnapMarker =
+          snap.distanceToRoute <= ON_ROUTE_SNAP_THRESHOLD_METERS &&
+          Array.isArray(snap.snappedPoint) &&
+          snap.snappedPoint.length >= 2;
+        const targetDisplayLat = shouldSnapMarker ? snap.snappedPoint[0] : rawLat;
+        const targetDisplayLng = shouldSnapMarker ? snap.snappedPoint[1] : rawLng;
+
+        // Light low-pass filter (0.6 new, 0.4 previous) so the displayed marker does not jump
+        let displayedLat = targetDisplayLat;
+        let displayedLng = targetDisplayLng;
+        const prevDisplayed = smoothedDisplayLocationRef.current;
+        if (prevDisplayed) {
+          const jumpDist = getDistanceMeters(
+            [prevDisplayed.lat, prevDisplayed.lng],
+            [targetDisplayLat, targetDisplayLng]
+          );
+          if (jumpDist < 100) {
+            displayedLat =
+              NAV_LOW_PASS_NEW_WEIGHT * targetDisplayLat +
+              NAV_LOW_PASS_PREV_WEIGHT * prevDisplayed.lat;
+            displayedLng =
+              NAV_LOW_PASS_NEW_WEIGHT * targetDisplayLng +
+              NAV_LOW_PASS_PREV_WEIGHT * prevDisplayed.lng;
+          }
+        }
+        smoothedDisplayLocationRef.current = { lat: displayedLat, lng: displayedLng };
+        const displayedLocation = [displayedLat, displayedLng];
+        const displayedLngLat = [displayedLng, displayedLat];
+
+        // Build remainingPoints starting directly at [userPoint, ...restOfRoute] so there is NEVER a gap
+        const restOfRoute =
+          snap.remainingPoints.length > 1
+            ? snap.remainingPoints.slice(1)
+            : routePoints.slice(snap.segmentIndex + 1);
+        const remainingRoutePoints =
+          !shouldSnapMarker && Array.isArray(snap.snappedPoint) && snap.snappedPoint.length >= 2
+            ? [displayedLocation, snap.snappedPoint, ...restOfRoute]
+            : [displayedLocation, ...restOfRoute];
+        let connectedRemainingCoords = buildRoadLockedRouteLngLat(
+          remainingRoutePoints,
+          effectiveEntranceLatLng
+        );
+        if (connectedRemainingCoords.length < 2) {
+          const fallbackRoad = buildRoadLockedRouteLngLat(routePoints, effectiveEntranceLatLng);
+          connectedRemainingCoords =
+            fallbackRoad.length > 0 ? [displayedLngLat, ...fallbackRoad] : fallbackRoad;
+        } else {
+          // Ensure the first vertex is strictly the user's displayed position
+          connectedRemainingCoords = [displayedLngLat, ...connectedRemainingCoords.slice(1)];
+        }
 
         // Compute display heading: movement heading -> route segment direction -> last heading
         let heading = movementHeading;
@@ -5095,10 +5454,10 @@ const ResidentHome = () => {
 
         previousLocationRef.current = { lat: rawLat, lng: rawLng, time: now };
 
-        // Always show the user's real live GPS position so the marker follows smoothly
-        setMyLocation({ lat: rawLat, lng: rawLng, heading, accuracy });
+        // Update displayed marker position (smoothed & snapped within 20m, raw beyond 20m)
+        setMyLocation({ lat: displayedLat, lng: displayedLng, heading, accuracy });
 
-        // Update route line on map: keep blue polyline strictly locked to road geometry from snapped point to entrance
+        // Update route line & dashed connector on map
         const currentMap = mapRef.current;
         if (currentMap && currentMap.isStyleLoaded()) {
           const remSource = currentMap.getSource("evacuation-route");
@@ -5111,6 +5470,30 @@ const ResidentHome = () => {
               },
               properties: {},
             });
+          }
+
+          // Dashed light-blue connector when user is > 5 m from nearest route point (or holding reroute start_leg)
+          const nearestRoutePoint =
+            Array.isArray(snap.snappedPoint) && snap.snappedPoint.length >= 2
+              ? snap.snappedPoint
+              : null;
+          const gapToNearestMeters = nearestRoutePoint
+            ? getDistanceMeters(displayedLocation, nearestRoutePoint)
+            : 0;
+          const holdingRerouteConnector =
+            now < rerouteConnectorUntilRef.current &&
+            Array.isArray(rerouteStartLegRef.current) &&
+            rerouteStartLegRef.current.length >= 2;
+
+          if (holdingRerouteConnector) {
+            updateRouteConnector(currentMap, rerouteStartLegRef.current);
+          } else if (nearestRoutePoint && gapToNearestMeters > NAV_CONNECTOR_GAP_METERS) {
+            updateRouteConnector(currentMap, [
+              displayedLngLat,
+              [nearestRoutePoint[1], nearestRoutePoint[0]],
+            ]);
+          } else {
+            removeRouteConnector(currentMap);
           }
 
           const walkedSource = currentMap.getSource("evacuation-route-walked");
@@ -5136,16 +5519,27 @@ const ResidentHome = () => {
             });
           }
 
-          // Camera follow: keep map centered on user's real GPS position, rotate toward heading when available
+          // Camera follow: keep marker inside the middle 60% of the screen while following
           if (autoFollowRef.current) {
             const reducedMotion =
               typeof window !== "undefined" &&
               window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+            const canvas = currentMap.getCanvas?.();
+            const rect = canvas?.getBoundingClientRect?.();
+            let outsideMiddle60 = true;
+            if (rect && rect.width > 0 && rect.height > 0 && typeof currentMap.project === "function") {
+              const projected = currentMap.project(displayedLngLat);
+              outsideMiddle60 =
+                projected.x < rect.width * 0.2 ||
+                projected.x > rect.width * 0.8 ||
+                projected.y < rect.height * 0.2 ||
+                projected.y > rect.height * 0.8;
+            }
             currentMap.easeTo({
-              center: [rawLng, rawLat],
+              center: displayedLngLat,
               pitch: 0,
               bearing: heading != null && Number.isFinite(heading) ? heading : currentMap.getBearing(),
-              duration: reducedMotion ? 0 : 400,
+              duration: reducedMotion ? 0 : (outsideMiddle60 ? 250 : 400),
             });
           }
         }
@@ -5202,6 +5596,7 @@ const ResidentHome = () => {
         setNavigationRemainingSeconds(Math.ceil(remainingDistance / 1.38));
 
         // Check proximity to blocked roads, validated road-blocking hazards, or hazard zone polygons
+        const prevBlockedSeverity = blockedRoadWarningRef.current?.severity || null;
         const nearbyBlocked = findNearbyBlockedRoad(
           rawLocation,
           roadsRef.current,
@@ -5256,49 +5651,57 @@ const ResidentHome = () => {
           }
           activeWalkingStepRef.current = nextStepIdx;
           setActiveWalkingStep(nextStepIdx);
-          setNavigationStatus(
-            steps[nextStepIdx]?.maneuver?.instruction || "Continue along route"
-          );
-        } else {
+          if (!reroutingRef.current) {
+            setNavigationStatus(
+              steps[nextStepIdx]?.maneuver?.instruction || "Continue along route"
+            );
+          }
+        } else if (!reroutingRef.current) {
           setNavigationStatus("Follow the highlighted route to the center.");
         }
 
-        // Snap-to-Route & Off-Route Debounce:
-        // If within 20m of the active route (and not entering a blocked road), do NOT call the routing API.
-        // Only trigger a full route recalculation if > 25m off-route for at least 3 consecutive seconds.
-        if (snap.distanceToRoute <= ON_ROUTE_SNAP_THRESHOLD_METERS && !nearbyBlocked) {
+        // Off-route & Blocked-road Rerouting:
+        // - Off-route when > 25 m from route
+        // - Re-route after 2 consecutive off-route readings, OR immediately if > 60 m away,
+        //   OR immediately if standing on a blocked road
+        // - 5 s cooldown (bypassed immediately when newly stepping onto a blocked road)
+        const isStandingOnBlockedRoad = nearbyBlocked?.severity === "on_road";
+        const newlyEnteredBlockedRoad = isStandingOnBlockedRoad && prevBlockedSeverity !== "on_road";
+        const isOffRouteReading = snap.distanceToRoute > NAV_OFF_ROUTE_THRESHOLD_METERS;
+        const isFarOffRoute = snap.distanceToRoute > NAV_IMMEDIATE_REROUTE_METERS;
+
+        if (!isOffRouteReading && !nearbyBlocked) {
           consecutiveOffRouteRef.current = 0;
           offRouteSinceRef.current = null;
         } else {
           const nowReroute = Date.now();
-          const offRouteEval = evaluateOffRouteDebounce({
-            distanceToRoute: snap.distanceToRoute,
-            nowMs: nowReroute,
-            offRouteSinceMs: offRouteSinceRef.current,
-          });
-          offRouteSinceRef.current = offRouteEval.offRouteSinceMs;
-          if (offRouteEval.isOffRoute) {
+          if (isOffRouteReading) {
             consecutiveOffRouteRef.current += 1;
+            if (offRouteSinceRef.current == null) {
+              offRouteSinceRef.current = nowReroute;
+            }
           } else {
             consecutiveOffRouteRef.current = 0;
+            offRouteSinceRef.current = null;
           }
 
           const shouldRerouteNow =
-            offRouteEval.shouldTriggerReroute || Boolean(nearbyBlocked);
+            isStandingOnBlockedRoad ||
+            isFarOffRoute ||
+            consecutiveOffRouteRef.current >= NAV_OFF_ROUTE_CONSECUTIVE_READINGS ||
+            Boolean(nearbyBlocked);
+          const cooldownSatisfied =
+            newlyEnteredBlockedRoad ||
+            nowReroute - lastRerouteAtRef.current >= NAV_REROUTE_COOLDOWN_MS;
 
-          if (
-            shouldRerouteNow &&
-            !reroutingRef.current &&
-            nowReroute - lastRerouteAtRef.current >= 3000
-          ) {
+          if (shouldRerouteNow && !reroutingRef.current && cooldownSatisfied) {
             reroutingRef.current = true;
+            setIsRerouting(true);
             lastRerouteAtRef.current = nowReroute;
             offRouteSinceRef.current = null;
-            setNavigationStatus(
-              nearbyBlocked
-                ? "Blocked road ahead, recalculating safe route..."
-                : "Off route, recalculating..."
-            );
+            consecutiveOffRouteRef.current = 0;
+            setNavigationStatus("Rerouting…");
+            setRouteLayersDimmed(mapRef.current, true);
 
             const targetCenterId = target?.id || target?.center_id;
             api.getEvacuationRoute(rawLocation[0], rawLocation[1], targetCenterId, movementHeading)
@@ -5345,6 +5748,7 @@ const ResidentHome = () => {
                     liveMap.getSource("evacuation-route")?.setData(emptyLine);
                     liveMap.getSource("evacuation-route-walked")?.setData(emptyLine);
                     liveMap.getSource("evacuation-route-arrows-source")?.setData({ type: "FeatureCollection", features: [] });
+                    removeRouteConnector(liveMap);
                   }
                   if (isTrapped) {
                     playAlertSound("hazard");
@@ -5410,6 +5814,41 @@ const ResidentHome = () => {
                   final_leg: backendResult.final_leg || latestRoute.final_leg,
                 };
 
+                const { entranceLatLng: updatedEntranceLatLng } = getRouteEndpoints(updatedRoute);
+                const latestDisplayed = smoothedDisplayLocationRef.current || { lat: displayedLat, lng: displayedLng };
+                const latestDisplayedLatLng = [latestDisplayed.lat, latestDisplayed.lng];
+                const latestDisplayedLngLat = [latestDisplayed.lng, latestDisplayed.lat];
+                const roadOnlyCoords = buildRoadLockedRouteLngLat(
+                  safeRoutePoints,
+                  updatedEntranceLatLng
+                );
+                let reconnectedCoords = roadOnlyCoords;
+                if (reconnectedCoords.length > 0) {
+                  const firstPt = reconnectedCoords[0];
+                  if (!firstPt || getDistanceMeters(latestDisplayedLatLng, [firstPt[1], firstPt[0]]) > 0.5) {
+                    reconnectedCoords = [latestDisplayedLngLat, ...reconnectedCoords];
+                  }
+                }
+
+                // Draw returned start_leg as a dashed connector segment and hold it for the first seconds
+                let startLegCoords = convertStartLegToLngLat(backendResult.start_leg);
+                if (startLegCoords.length < 2 && roadOnlyCoords.length > 0) {
+                  const distToNewStart = getDistanceMeters(
+                    latestDisplayedLatLng,
+                    [roadOnlyCoords[0][1], roadOnlyCoords[0][0]]
+                  );
+                  if (distToNewStart > NAV_CONNECTOR_GAP_METERS) {
+                    startLegCoords = [latestDisplayedLngLat, roadOnlyCoords[0]];
+                  }
+                }
+                if (startLegCoords.length >= 2) {
+                  rerouteStartLegRef.current = startLegCoords;
+                  rerouteConnectorUntilRef.current = Date.now() + NAV_REROUTE_CONNECTOR_HOLD_MS;
+                } else {
+                  rerouteStartLegRef.current = null;
+                  rerouteConnectorUntilRef.current = 0;
+                }
+
                 routeDataRef.current = updatedRoute;
                 setRoute(updatedRoute);
                 activeWalkingStepRef.current = 0;
@@ -5417,13 +5856,13 @@ const ResidentHome = () => {
                 consecutiveOffRouteRef.current = 0;
                 offRouteSinceRef.current = null;
 
-                const { entranceLatLng: updatedEntranceLatLng } = getRouteEndpoints(updatedRoute);
-                const reconnectedCoords = buildRoadLockedRouteLngLat(
-                  safeRoutePoints,
-                  updatedEntranceLatLng
-                );
                 const liveMap = mapRef.current;
                 if (liveMap && liveMap.isStyleLoaded()) {
+                  if (startLegCoords.length >= 2) {
+                    updateRouteConnector(liveMap, startLegCoords);
+                  } else {
+                    removeRouteConnector(liveMap);
+                  }
                   const remSrc = liveMap.getSource("evacuation-route");
                   if (remSrc) {
                     remSrc.setData({
@@ -5447,6 +5886,7 @@ const ResidentHome = () => {
                       features: generateRouteArrowPoints(reconnectedCoords, 50),
                     });
                   }
+                  setRouteLayersDimmed(liveMap, false);
                 }
 
                 const remainingMeters = backendResult.distance_km ? Math.round(backendResult.distance_km * 1000) : null;
@@ -5457,10 +5897,12 @@ const ResidentHome = () => {
                 setNavigationStatus("Route updated");
               })
               .catch((err) => {
+                setRouteLayersDimmed(mapRef.current, false);
                 setNavigationStatus(err.message || "Unable to recalculate route.");
               })
               .finally(() => {
                 reroutingRef.current = false;
+                setIsRerouting(false);
               });
           }
         }
@@ -5519,6 +5961,7 @@ const ResidentHome = () => {
           }
         }
         if (map.getLayer("evacuation-route-arrows")) map.removeLayer("evacuation-route-arrows");
+        if (map.getLayer(NAV_CONNECTOR_LAYER_ID)) map.removeLayer(NAV_CONNECTOR_LAYER_ID);
         if (map.getLayer("evacuation-route-line")) map.removeLayer("evacuation-route-line");
         if (map.getLayer("evacuation-route-casing")) map.removeLayer("evacuation-route-casing");
         if (map.getLayer("evacuation-route-walked-line")) map.removeLayer("evacuation-route-walked-line");
@@ -5527,6 +5970,7 @@ const ResidentHome = () => {
         if (map.getSource("evacuation-route-arrows-source")) {
           map.removeSource("evacuation-route-arrows-source");
         }
+        if (map.getSource(NAV_CONNECTOR_SOURCE_ID)) map.removeSource(NAV_CONNECTOR_SOURCE_ID);
         if (map.getSource("evacuation-route")) map.removeSource("evacuation-route");
         if (map.getSource("evacuation-route-walked")) map.removeSource("evacuation-route-walked");
       }
@@ -8047,14 +8491,18 @@ const ResidentHome = () => {
             </div>
             <div className="nav-bar-content">
               <div className="nav-bar-instruction">
-                {currentWalkingManeuver?.instruction ||
-                  (navigationStatus?.includes("Off route") || navigationStatus?.includes("Blocked road")
-                    ? navigationStatus
-                    : "Follow highlighted route")}
+                {isRerouting
+                  ? "Rerouting…"
+                  : (currentWalkingManeuver?.instruction ||
+                    (navigationStatus?.includes("Off route") || navigationStatus?.includes("Blocked road")
+                      ? navigationStatus
+                      : "Follow highlighted route"))}
               </div>
               <div className="nav-bar-subline">
                 {lostSignal ? (
                   <span className="nav-signal-lost-pill">Searching for location...</span>
+                ) : isRerouting ? (
+                  <span className="nav-bar-rerouting">Rerouting…</span>
                 ) : navigationStatus && (navigationStatus.includes("Off route") || navigationStatus.includes("Blocked road")) ? (
                   <span className="nav-bar-offroute">{navigationStatus}</span>
                 ) : navigationRemainingMeters != null ? (

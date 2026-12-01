@@ -382,7 +382,10 @@ function IncidentTrendsCard({
   isCurrentMonth,
   onPrevMonth,
   onNextMonth,
+  onSelectMonth,
   emptyTitle,
+  itemNoun = "item",
+  itemNounPlural = "items",
   ariaLabel,
 }) {
   const [hoveredIndex, setHoveredIndex] = useState(null);
@@ -410,6 +413,37 @@ function IncidentTrendsCard({
       const manilaKey = getManilaDateKey(raw);
       return Boolean(manilaKey && manilaKey.startsWith(targetPrefix));
     });
+  }, [items, dateExtractor, selectedYear, selectedMonth]);
+
+  // 1b. Find the most recent other month that has data (used for helpful empty-state jump)
+  const latestOtherMonth = useMemo(() => {
+    if (!items || items.length === 0) return null;
+    const currentKey = `${selectedYear}-${String(selectedMonth + 1).padStart(2, "0")}`;
+    const countsByMonth = new Map();
+    items.forEach((item) => {
+      const raw = dateExtractor ? dateExtractor(item) : item?.submitted_at || item?.created_at;
+      if (!raw) return;
+      const manilaKey = getManilaDateKey(raw);
+      if (!manilaKey || manilaKey.length < 7) return;
+      const ym = manilaKey.slice(0, 7);
+      if (ym === currentKey) return;
+      countsByMonth.set(ym, (countsByMonth.get(ym) || 0) + 1);
+    });
+    if (countsByMonth.size === 0) return null;
+    const latestKey = Array.from(countsByMonth.keys()).sort().pop();
+    const [yearStr, monthStr] = latestKey.split("-");
+    const year = Number(yearStr);
+    const monthIndex = Number(monthStr) - 1;
+    if (!Number.isFinite(year) || !Number.isFinite(monthIndex)) return null;
+    return {
+      year,
+      month: monthIndex,
+      count: countsByMonth.get(latestKey),
+      label: formatManilaDate(`${yearStr}-${monthStr}-01`, {
+        month: "short",
+        year: "numeric",
+      }),
+    };
   }, [items, dateExtractor, selectedYear, selectedMonth]);
 
   // 2. Legend totals for the selected month
@@ -640,7 +674,23 @@ function IncidentTrendsCard({
           <span className="dashboard-empty-card__icon" aria-hidden="true">
             {IconComponent && <IconComponent size={20} />}
           </span>
-          <p className="dashboard-empty-card__title">{emptyTitle}</p>
+          <p className="dashboard-empty-card__title">
+            {latestOtherMonth
+              ? `No ${itemNounPlural} in ${monthLabel}`
+              : emptyTitle}
+          </p>
+          {latestOtherMonth && typeof onSelectMonth === "function" && (
+            <button
+              type="button"
+              className="dashboard-chart-empty-jump-btn"
+              onClick={() => onSelectMonth(latestOtherMonth.year, latestOtherMonth.month)}
+            >
+              <span>
+                View {latestOtherMonth.label} ({latestOtherMonth.count}{" "}
+                {latestOtherMonth.count === 1 ? itemNoun : itemNounPlural})
+              </span>
+            </button>
+          )}
         </div>
       ) : (
         <div
@@ -943,6 +993,11 @@ function Dashboard() {
       }
       return { year: y, month: m };
     });
+  }, []);
+
+  const handleSelectTrendMonth = useCallback((year, month) => {
+    if (!Number.isFinite(year) || !Number.isFinite(month)) return;
+    setTrendYearMonth({ year, month });
   }, []);
 
   const getBarangayDemographics = useCallback((b) => {
@@ -1614,7 +1669,10 @@ function Dashboard() {
               isCurrentMonth={isCurrentTrendMonth}
               onPrevMonth={handlePrevTrendMonth}
               onNextMonth={handleNextTrendMonth}
+              onSelectMonth={handleSelectTrendMonth}
               emptyTitle="No reports yet"
+              itemNoun="report"
+              itemNounPlural="reports"
               ariaLabel="Hazard reports monthly trend line graph showing active, pending, and cleared reports"
             />
 
@@ -1638,7 +1696,10 @@ function Dashboard() {
               isCurrentMonth={isCurrentTrendMonth}
               onPrevMonth={handlePrevTrendMonth}
               onNextMonth={handleNextTrendMonth}
+              onSelectMonth={handleSelectTrendMonth}
               emptyTitle="No requests yet"
+              itemNoun="request"
+              itemNounPlural="requests"
               ariaLabel="Rescue requests monthly trend line graph showing open, in progress, and resolved requests"
             />
           </div>

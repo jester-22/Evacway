@@ -4,8 +4,6 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { appAlert, appConfirm } from "../../utils/appDialog";
 import { resolveCenterStructureMode } from "../../components/EvacuationCenter/utils";
 import {
-  Maximize2,
-  Minimize2,
   Plus,
   LifeBuoy,
   AlertTriangle,
@@ -31,6 +29,8 @@ import {
   faHouseFlag,
   faLocationDot,
   faArrowUpRightFromSquare,
+  faUpRightAndDownLeftFromCenter,
+  faDownLeftAndUpRightToCenter,
   faDrawPolygon,
   faCheck,
   faArrowLeft,
@@ -2537,11 +2537,6 @@ export default function AdminMap() {
     const totalBldgCount = !isVenueOrHouse ? bldStats.total : 0;
 
     const row2Parts = [barangayText, typeText];
-    if (!isVenueOrHouse && totalBldgCount > 0) {
-      row2Parts.push(
-        `${bldStats.mapped}/${totalBldgCount} ${totalBldgCount === 1 ? "bldg" : "bldgs"} mapped`
-      );
-    }
     row2Parts.push(`${roomCount} ${roomCount === 1 ? "room" : "rooms"}`);
     const row2Text = row2Parts.join(" · ");
 
@@ -2567,36 +2562,45 @@ export default function AdminMap() {
         >
           <div className="admin-map-center-card__header">
             <span className="admin-map-center-card__name">{centerName}</span>
-            <div style={{ display: "inline-flex", alignItems: "center", gap: "6px", flexShrink: 0 }}>
-              {mapped && unmappedBldgCount > 0 && (
-                <StatusPill
-                  variant="unmapped"
-                  label={`${unmappedBldgCount} ${unmappedBldgCount === 1 ? "bldg unmapped" : "bldgs unmapped"}`}
-                />
-              )}
-              <StatusPill variant={statusVariant} />
-            </div>
+            <StatusPill variant={statusVariant} className="admin-map-center-card__status" />
           </div>
 
           <div className="admin-map-center-card__meta">{row2Text}</div>
 
           <div className="admin-map-center-card__occupancy">
-            <div className="admin-map-center-card__occ-text">
-              <strong>{occupied}</strong> of {capacity} here
+            <div className="admin-map-center-card__occ-row">
+              <div className="admin-map-center-card__occ-text">
+                <strong>{occupied}</strong> / {capacity} evacuees
+              </div>
+              {mapped && !isVenueOrHouse && totalBldgCount > 0 && (
+                unmappedBldgCount > 0 ? (
+                  <span
+                    className="admin-map-center-card__bldg-pill is-unmapped"
+                    title={`${bldStats.mapped} of ${totalBldgCount} ${totalBldgCount === 1 ? "building" : "buildings"} mapped`}
+                  >
+                    <span className="admin-map-center-card__bldg-dot" aria-hidden="true" />
+                    {unmappedBldgCount} {unmappedBldgCount === 1 ? "bldg unmapped" : "bldgs unmapped"}
+                  </span>
+                ) : (
+                  <span className="admin-map-center-card__bldg-mapped">
+                    {bldStats.mapped}/{totalBldgCount} {totalBldgCount === 1 ? "bldg" : "bldgs"}
+                  </span>
+                )
+              )}
             </div>
             <ProgressBar
               value={occupied}
               max={capacity}
-              size={6}
-              ariaLabel={`${centerName} occupancy: ${occupied} of ${capacity} here`}
+              size={5}
+              ariaLabel={`${centerName} occupancy: ${occupied} of ${capacity} evacuees`}
             />
           </div>
         </button>
 
-        <div className="admin-map-center-card__actions">
+        <div className={`admin-map-center-card__actions ${isVenueOrHouse ? "is-single-action" : ""}`}>
           <button
             type="button"
-            className="admin-map-btn-secondary-outline"
+            className={`admin-map-btn-secondary-outline ${!mapped ? "is-primary-solid" : ""}`}
             onClick={() => {
               handleCloseCenterModal?.();
               startPlacementFlow(center);
@@ -2617,7 +2621,7 @@ export default function AdminMap() {
           {!isVenueOrHouse && (
             <button
               type="button"
-              className={`admin-map-btn-secondary-outline ${!mapped ? "is-disabled" : ""}`}
+              className={`admin-map-btn-secondary-outline ${mapped ? "is-primary-soft" : "is-disabled"}`}
               onClick={() => {
                 if (mapped) {
                   startAddBuildingFlowForCenter(center);
@@ -4084,30 +4088,12 @@ export default function AdminMap() {
         />
 
         {unmappedBuildingsSummary.totalUnmappedBuildings > 0 && (
-          <div
-            role="status"
-            style={{
-              marginTop: "8px",
-              padding: "7px 10px",
-              borderRadius: "8px",
-              backgroundColor: "#fffbeb",
-              border: "1px solid #fde68a",
-              color: "#b45309",
-              fontSize: "12px",
-              fontWeight: 600,
-              display: "flex",
-              alignItems: "center",
-              gap: "7px",
-              lineHeight: 1.35,
-            }}
-          >
-            <AlertTriangle size={14} strokeWidth={2.2} style={{ flexShrink: 0 }} aria-hidden="true" />
+          <div className="admin-map-unmapped-banner" role="status">
+            <AlertTriangle size={14} strokeWidth={2.2} className="admin-map-unmapped-banner__icon" aria-hidden="true" />
             <span>
-              {unmappedBuildingsSummary.totalUnmappedBuildings}{" "}
-              {unmappedBuildingsSummary.totalUnmappedBuildings === 1
-                ? "building is"
-                : "buildings are"}{" "}
-              not mapped yet across {unmappedBuildingsSummary.centersWithUnmappedBuildings}{" "}
+              {unmappedBuildingsSummary.totalUnmappedBuildings} unmapped{" "}
+              {unmappedBuildingsSummary.totalUnmappedBuildings === 1 ? "building" : "buildings"}{" "}
+              across {unmappedBuildingsSummary.centersWithUnmappedBuildings}{" "}
               {unmappedBuildingsSummary.centersWithUnmappedBuildings === 1 ? "center" : "centers"}
             </span>
           </div>
@@ -5006,7 +4992,7 @@ export default function AdminMap() {
                 topRightSlot={
                   !isDrawingBuilding && !isPlacingRoom ? (
                     <MapControlButton
-                      icon={isFullView ? Minimize2 : Maximize2}
+                      icon={isFullView ? faDownLeftAndUpRightToCenter : faUpRightAndDownLeftFromCenter}
                       active={isFullView}
                       aria-pressed={isFullView}
                       onClick={() => setIsFullView((v) => !v)}
@@ -5310,9 +5296,11 @@ export default function AdminMap() {
                     <div className="admin-map-panel-title-row">
                       <div className="admin-map-panel-title-group">
                         <h2>Centers</h2>
-                        <span className="admin-map-panel-count">
-                          {allCentersList.length}{" "}
-                          {allCentersList.length === 1 ? "center" : "centers"}
+                        <span
+                          className="admin-map-panel-count"
+                          aria-label={`${allCentersList.length} ${allCentersList.length === 1 ? "center" : "centers"}`}
+                        >
+                          {allCentersList.length}
                         </span>
                       </div>
                       <button
@@ -5448,9 +5436,11 @@ export default function AdminMap() {
                       <div className="admin-map-panel-title-row">
                         <div className="admin-map-panel-title-group">
                           <h2>Centers</h2>
-                          <span className="admin-map-panel-count">
-                            {allCentersList.length}{" "}
-                            {allCentersList.length === 1 ? "center" : "centers"}
+                          <span
+                            className="admin-map-panel-count"
+                            aria-label={`${allCentersList.length} ${allCentersList.length === 1 ? "center" : "centers"}`}
+                          >
+                            {allCentersList.length}
                           </span>
                         </div>
 

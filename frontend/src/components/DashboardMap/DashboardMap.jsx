@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import mapboxgl from "mapbox-gl";
 import "mapbox-gl/dist/mapbox-gl.css";
 
-import { Crosshair, Layers, HelpCircle } from "lucide-react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { icon } from "@fortawesome/fontawesome-svg-core";
 
@@ -23,6 +22,8 @@ import {
   faHand,
   faLocationCrosshairs,
   faSatellite,
+  faSatelliteDish,
+  faCircleQuestion,
   faMap,
   faPlus,
   faMinus,
@@ -4606,10 +4607,9 @@ function DashboardMap({
           {/* My location button */}
           <MapControlButton
             icon={
-              <Crosshair
-                size={18}
-                strokeWidth={2}
-                className={locatingUser ? "dashboard-map__control-spin" : undefined}
+              <FontAwesomeIcon
+                icon={faLocationCrosshairs}
+                spin={locatingUser}
                 aria-hidden="true"
               />
             }
@@ -4621,7 +4621,7 @@ function DashboardMap({
 
           {/* Map / Satellite toggle */}
           <MapControlButton
-            icon={Layers}
+            icon={faSatelliteDish}
             active={mapStyle === "satellite"}
             onClick={() => changeMapStyle(mapStyle === "streets" ? "satellite" : "streets")}
             title={mapStyle === "streets" ? "Switch to satellite" : "Switch to street map"}
@@ -4631,7 +4631,7 @@ function DashboardMap({
 
           {/* What do the icons mean? */}
           <MapControlButton
-            icon={HelpCircle}
+            icon={faCircleQuestion}
             active={helpOpen}
             onClick={() => setHelpOpen((o) => !o)}
             title="What do the icons mean?"

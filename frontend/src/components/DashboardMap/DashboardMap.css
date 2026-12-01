@@ -1359,6 +1359,16 @@
   background: var(--surface);
   box-shadow: none;
   color: var(--text);
+  font-size: 16px;
+}
+
+.dashboard-map__control-stack > .ui-map-control-btn .ui-map-control-btn__icon {
+  font-size: 16px;
+}
+
+.dashboard-map__control-stack > .ui-map-control-btn .ui-map-control-btn__icon > svg {
+  width: auto;
+  height: 1em;
 }
 
 .dashboard-map__control-stack > .ui-map-control-btn:not(:first-child) {

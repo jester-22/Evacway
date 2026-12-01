@@ -61,7 +61,7 @@ export default function IconLegendModal({ isOpen, onClose, isMobile = false, isS
               <div className="legend-icon-wrapper hazard-report">
                 <FontAwesomeIcon icon={faTriangleExclamation} />
               </div>
-              <span>Danger reported nearby by a resident or staff.</span>
+              <span>Danger reported nearby by a resident.</span>
             </div>
             <div className="legend-item">
               <div className="legend-icon-wrapper road-blocked">

@@ -76,7 +76,9 @@ export default function NotificationCenter({ onSelect, audience = "staff" }) {
   const isResidentAudience = audience === "resident";
   const bellRef = useRef(null);
   const queryClient = useQueryClient();
-  const notificationsQuery = useNotifications();
+  const notificationsQuery = useNotifications(
+    isResidentAudience ? { retry: false } : {}
+  );
   const refetchNotifications = notificationsQuery.refetch;
   const allNotifications = notificationsQuery.data?.notifications || [];
   const notifications = isResidentAudience
@@ -97,6 +99,9 @@ export default function NotificationCenter({ onSelect, audience = "staff" }) {
   const residentPushCanDisable =
     pushState === "active" || (pushState === "denied" && Boolean(subscription));
   const [panelPosition, setPanelPosition] = useState(null);
+  const [residentCheckDelayed, setResidentCheckDelayed] = useState(false);
+  const [residentReminderDismissed, setResidentReminderDismissed] = useState(false);
+  const residentReminderDialogRef = useRef(null);
   const [justActivated, setJustActivated] = useState(false);
   const [pushDismissed, setPushDismissed] = useState(() => {
     try {
@@ -227,6 +232,7 @@ export default function NotificationCenter({ onSelect, audience = "staff" }) {
       setSubscription(null);
       return;
     }
+    setResidentPushSupported(true);
     setPushState("checking");
 
     try {
@@ -496,6 +502,7 @@ export default function NotificationCenter({ onSelect, audience = "staff" }) {
       await api.savePushSubscription(nextSubscription.toJSON());
       setSubscription(nextSubscription);
       setResidentPushSupported(true);
+      setResidentReminderDismissed(true);
       setPushState("active");
       setPushMessage("");
     } catch (error) {
@@ -519,6 +526,7 @@ export default function NotificationCenter({ onSelect, audience = "staff" }) {
       }
 
       const result = await api.removePushSubscription(currentSubscription.endpoint);
+      setResidentReminderDismissed(true);
       if (result.should_unsubscribe) {
         try {
           await currentSubscription.unsubscribe();
@@ -607,6 +615,8 @@ export default function NotificationCenter({ onSelect, audience = "staff" }) {
       if (bellRef.current && bellRef.current.contains(event.target)) return;
       const panelEl = document.querySelector(".notification-panel");
       if (panelEl && panelEl.contains(event.target)) return;
+      const backdropEl = document.querySelector(".notification-mobile-backdrop");
+      if (backdropEl && backdropEl.contains(event.target)) return;
       setOpen(false);
     }
     function handleKeyDown(event) {
@@ -740,7 +750,44 @@ export default function NotificationCenter({ onSelect, audience = "staff" }) {
 
   const isPushActive = pushState === "active";
   const showPushPrompt = !isResidentAudience && ((!isPushActive && !pushDismissed && pushState !== "unsupported") || justActivated);
-  const showPushWarning = !isResidentAudience && !isPushActive;
+  const residentPushNeedsAttention =
+    isResidentAudience &&
+    residentPushSupported &&
+    (
+      pushState === "inactive" ||
+      pushState === "denied" ||
+      (pushState === "checking" && residentCheckDelayed)
+    );
+  const showPushWarning = isResidentAudience
+    ? residentPushNeedsAttention
+    : !isPushActive;
+  const showResidentPushReminder =
+    residentPushNeedsAttention && !residentReminderDismissed && !open;
+
+  useEffect(() => {
+    if (!isResidentAudience || pushState !== "checking") {
+      setResidentCheckDelayed(false);
+      return undefined;
+    }
+
+    const timeoutId = window.setTimeout(() => setResidentCheckDelayed(true), 800);
+    return () => window.clearTimeout(timeoutId);
+  }, [isResidentAudience, pushState]);
+
+  useEffect(() => {
+    const dialog = residentReminderDialogRef.current;
+    if (!dialog) return undefined;
+
+    if (showResidentPushReminder && !dialog.open) {
+      dialog.showModal();
+    } else if (!showResidentPushReminder && dialog.open) {
+      dialog.close();
+    }
+
+    return () => {
+      if (dialog.open) dialog.close();
+    };
+  }, [showResidentPushReminder]);
 
   return (
     <>
@@ -749,16 +796,100 @@ export default function NotificationCenter({ onSelect, audience = "staff" }) {
           ref={bellRef}
           type="button"
           className={`notification-bell ${showPushWarning ? "has-push-warning" : ""}`}
-          aria-label={`${isResidentAudience ? "Evacuation alerts" : "Notifications"}${unreadCount ? `, ${unreadCount} unread` : ""}`}
+          aria-label={`${isResidentAudience ? "Evacuation alerts" : "Notifications"}${unreadCount ? `, ${unreadCount} unread` : ""}${residentPushNeedsAttention ? ", push alerts are off or blocked; open to enable" : ""}`}
           aria-expanded={open}
           onClick={() => setOpen((value) => !value)}
-          title={isResidentAudience ? "Evacuation alerts" : (!isPushActive ? "Notifications (Push alerts inactive on this device)" : "Notifications")}
+          title={isResidentAudience
+            ? residentPushNeedsAttention
+              ? pushState === "checking"
+                ? "Checking evacuation alert status"
+                : pushState === "denied"
+                  ? "Notifications are blocked. Open to view evacuation alert settings."
+                  : "Evacuation alerts are off. Open to enable."
+              : "Evacuation alerts"
+            : (!isPushActive ? "Notifications (Push alerts inactive on this device)" : "Notifications")}
         >
           <FontAwesomeIcon icon={faBell} />
           {unreadCount > 0 && <span className="notification-count">{unreadCount > 99 ? "99+" : unreadCount}</span>}
-          {showPushWarning && unreadCount === 0 && <span className="notification-dot-inactive" title="Push notifications inactive" />}
+          {showPushWarning && (isResidentAudience || unreadCount === 0) && (
+            <span
+              className={`notification-dot-inactive ${isResidentAudience ? "is-resident-warning" : ""}`}
+              title={isResidentAudience ? "Evacuation alerts need attention" : "Push notifications inactive"}
+            />
+          )}
         </button>
       </div>
+
+      {isResidentAudience && createPortal(
+        <dialog
+          ref={residentReminderDialogRef}
+          className="notification-resident-push-dialog"
+          aria-labelledby="resident-push-reminder-title"
+          aria-describedby="resident-push-reminder-description"
+          onCancel={(event) => {
+            event.preventDefault();
+            setResidentReminderDismissed(true);
+          }}
+        >
+          <div className="notification-resident-push-dialog-head">
+            <div className="notification-push-banner-title">
+              <FontAwesomeIcon
+                icon={pushState === "checking" ? faSpinner : faBell}
+                className="text-blue-600"
+                spin={pushState === "checking"}
+              />
+              <strong id="resident-push-reminder-title">
+                {pushState === "checking"
+                  ? "Checking evacuation alerts"
+                  : pushState === "denied"
+                    ? "Browser notifications are blocked"
+                    : "Evacuation alerts are off"}
+              </strong>
+            </div>
+            <button
+              type="button"
+              className="notification-push-close-btn"
+              aria-label="Dismiss evacuation alerts reminder"
+              autoFocus={pushState !== "inactive"}
+              onClick={() => setResidentReminderDismissed(true)}
+            >
+              <FontAwesomeIcon icon={faXmark} />
+            </button>
+          </div>
+          <p id="resident-push-reminder-description">
+            {pushState === "checking"
+              ? "Checking whether this device is set up to receive evacuation alerts."
+              : pushState === "denied"
+                ? "Allow notifications in your browser settings, then return to EvacWay."
+                : "Turn them on to get urgent updates when an evacuation opens, is extended, or closes."}
+          </p>
+          {pushMessage && <p className="notification-push-status" role="status">{pushMessage}</p>}
+          {pushState === "inactive" && (
+            <div className="notification-push-banner-actions">
+              <button
+                type="button"
+                className="notification-push-allow-btn"
+                autoFocus
+                onClick={handleResidentPushEnable}
+                disabled={pushBusy}
+              >
+                <FontAwesomeIcon icon={pushBusy ? faSpinner : faBell} spin={pushBusy} />
+                {pushBusy ? "Activating..." : "Enable evacuation alerts"}
+              </button>
+            </div>
+          )}
+        </dialog>,
+        document.body
+      )}
+
+      {open && isResidentAudience && createPortal(
+        <div
+          className="notification-mobile-backdrop"
+          aria-hidden="true"
+          onClick={() => setOpen(false)}
+        />,
+        document.body
+      )}
 
       {open && panelPosition && createPortal(
         <section className="notification-panel" style={panelPosition} aria-label={isResidentAudience ? "Evacuation alerts" : "Notifications"}>
@@ -789,7 +920,6 @@ export default function NotificationCenter({ onSelect, audience = "staff" }) {
           {isResidentAudience && residentPushSupported && (
             <div className="notification-evacuation-push">
               <div className="notification-evacuation-push-copy">
-                <strong>Evacuation alerts</strong>
                 <span>Get urgent alerts when an evacuation opens, is extended, or closes.</span>
                 <small role="status">
                   {pushState === "active"
@@ -870,7 +1000,20 @@ export default function NotificationCenter({ onSelect, audience = "staff" }) {
           )}
 
           <div className="notification-list">
-            {notifications.length === 0 ? (
+            {isResidentAudience && notificationsQuery.isLoading ? (
+              <p className="notification-empty">Loading evacuation alerts...</p>
+            ) : isResidentAudience && notificationsQuery.isError ? (
+              <div className="notification-empty" role="status">
+                <span>Could not load evacuation alerts.</span>
+                <button
+                  type="button"
+                  className="notification-push-toggle is-enable"
+                  onClick={() => refetchNotifications()}
+                >
+                  Try again
+                </button>
+              </div>
+            ) : notifications.length === 0 ? (
               <p className="notification-empty">
                 {isResidentAudience ? "No evacuation alerts yet." : "No notifications yet."}
               </p>

@@ -48,6 +48,10 @@
   border-bottom: 1px solid var(--border);
 }
 
+.sidebar-rail .sidebar-brand > .notification-center {
+  margin-left: 8px;
+}
+
 .sidebar-logo {
   display: block;
   width: auto;

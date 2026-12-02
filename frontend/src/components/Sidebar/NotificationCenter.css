@@ -13,7 +13,7 @@
   min-height: 44px;
   display: grid;
   place-items: center;
-  border: 1px solid #e2e8f0;
+  border: 0;
   border-radius: 8px;
   color: #475569;
   background: transparent;
@@ -24,7 +24,6 @@
 
 .notification-bell:hover {
   background: #f8fafc;
-  border-color: #cbd5e1;
   color: #0f172a;
 }
 

@@ -1013,8 +1013,8 @@
 }
 
 .right-control-stack.mobile .control-stack-btn {
-  width: 40px;
-  height: 40px;
+  width: 44px;
+  height: 44px;
   font-size: 15px;
   border-radius: 10px;
 }
@@ -4335,10 +4335,10 @@
 @media (max-width: 768px) {
   .nav-blocked-road-warning {
     top: calc(var(--top-h, 52px) + 74px);
-    left: 10px;
+    left: 50%;
     right: auto;
-    transform: none;
-    width: min(360px, calc(100% - 86px));
+    transform: translateX(-50%);
+    width: min(360px, calc(100% - 24px));
     max-width: 360px;
   }
 }
@@ -4346,10 +4346,10 @@
 @media (max-width: 600px) {
   .nav-blocked-road-warning {
     top: calc(var(--top-h, 52px) + 74px);
-    left: 10px;
+    left: 50%;
     right: auto;
-    transform: none;
-    width: min(320px, calc(100% - 86px));
+    transform: translateX(-50%);
+    width: min(320px, calc(100% - 24px));
     max-width: 320px;
   }
 }
@@ -5108,10 +5108,10 @@
   .nav-active-top-bar,
   .nav-active-top-bar.route-nav-compact {
     top: calc(var(--top-h, 52px) + 10px);
-    left: 10px;
+    left: 50%;
     right: auto;
-    transform: none;
-    width: min(360px, calc(100% - 86px));
+    transform: translateX(-50%);
+    width: min(360px, calc(100% - 24px));
     max-width: 360px;
     height: auto;
     min-height: 56px;
@@ -5132,16 +5132,16 @@
     text-overflow: clip;
   }
 
-  /* Leave the right-hand controls and bottom actions unobstructed. */
+  /* Center mobile route details below the header. */
   .route-preview-card.mobile-top-card {
     position: absolute;
     top: calc(var(--top-h, 52px) + 10px);
     bottom: auto;
-    left: 10px;
+    left: 50%;
     right: auto;
-    width: min(320px, calc(100% - 86px));
+    width: min(320px, calc(100% - 24px));
     max-width: 320px;
-    transform: none;
+    transform: translateX(-50%);
     border-radius: 14px;
     max-height: calc(100dvh - var(--top-h, 52px) - var(--dock-h, 60px) - 36px);
     box-shadow: var(--shadow-xs);
@@ -5558,15 +5558,15 @@
   z-index: 350;
 }
 
-/* Mobile Collapsed: docked at top-left, centered horizontally below search bar */
+/* Mobile and tablet collapsed card: centered below the search bar */
 .pinned-your-room-card.is-collapsed.mobile {
   position: absolute;
   top: calc(var(--top-h, 52px) + 8px);
   bottom: auto;
-  left: 12px;
+  left: 50%;
   right: auto;
-  transform: none;
-  width: calc(100% - 72px);
+  transform: translateX(-50%);
+  width: min(360px, calc(100% - 24px));
   max-width: 360px;
   margin: 0;
   padding: 8px 10px;
@@ -5967,28 +5967,13 @@
     font-size: 13px;
   }
 
-  /* Left-aligned room card leaves 60px free for the map controls. */
+  /* Hide map controls that would overlap an open hazard popup. */
   .resident-home.has-hazard-popup .pinned-your-room-card {
     display: none !important;
   }
 
   .resident-home.has-hazard-popup .right-control-stack {
     display: none !important;
-  }
-
-  .pinned-your-room-card.is-collapsed.mobile,
-  .pinned-your-room-card.is-collapsed {
-    position: absolute !important;
-    top: calc(var(--top-h, 52px) + 8px) !important;
-    bottom: auto !important;
-    left: 12px !important;
-    right: auto !important;
-    transform: none !important;
-    width: calc(100% - 72px) !important;
-    max-width: 360px !important;
-    margin: 0 !important;
-    padding: 8px 10px !important;
-    z-index: 350 !important;
   }
 
   .pinned-your-room-card.is-collapsed .your-room-collapsed-row {
@@ -6054,17 +6039,16 @@
     font-size: 13px;
   }
 
-  /* When expanded, keep the same left alignment and width, grow downward,
-     and set max-height: 50vh with internal scrolling so it never reaches the bottom action buttons. */
+  /* Keep the expanded room card centered, grow downward, and keep its details scrollable. */
   .pinned-your-room-card.is-expanded.mobile-sheet,
   .pinned-your-room-card.is-expanded {
     position: absolute !important;
     top: calc(var(--top-h, 52px) + 8px) !important;
     bottom: auto !important;
-    left: 12px !important;
+    left: 50% !important;
     right: auto !important;
-    transform: none !important;
-    width: calc(100% - 72px) !important;
+    transform: translateX(-50%) !important;
+    width: min(360px, calc(100% - 24px)) !important;
     max-width: 360px !important;
     margin: 0 !important;
     max-height: 50vh !important;
@@ -6596,11 +6580,11 @@
   .route-preview-card.mobile-top-card {
     top: calc(var(--top-h, 52px) + 8px);
     bottom: auto;
-    left: 10px;
+    left: 50%;
     right: auto;
-    width: min(320px, calc(100% - 86px));
+    width: min(320px, calc(100% - 24px));
     max-width: 320px;
-    transform: none;
+    transform: translateX(-50%);
     max-height: min(65dvh, calc(100dvh - var(--top-h, 52px) - var(--dock-h, 60px) - 20px));
     padding: 8px 10px;
     border-radius: 14px;
@@ -6643,10 +6627,10 @@
 
   .route-nav-compact {
     top: calc(var(--top-h, 52px) + 8px);
-    left: 10px;
+    left: 50%;
     right: auto;
-    transform: none;
-    width: min(320px, calc(100% - 86px));
+    transform: translateX(-50%);
+    width: min(320px, calc(100% - 24px));
     max-width: 320px;
     height: auto;
     min-height: 54px;
@@ -6865,7 +6849,23 @@
   .resident-home .right-control-stack,
   .resident-home .right-control-stack.compact,
   .resident-home .right-control-stack.mobile {
+    top: auto !important;
+    right: calc(4px + env(safe-area-inset-right, 0px)) !important;
+    bottom: calc(24px + env(safe-area-inset-bottom, 0px) + 52px + 12px) !important;
     gap: 0;
+    background: color-mix(in srgb, var(--surface) 86%, transparent);
+  }
+
+  .resident-home .right-control-stack .control-stack-btn,
+  .resident-home .right-control-stack .control-stack-layers-wrap > .control-stack-btn {
+    background: transparent;
+  }
+
+  .resident-home .control-stack-layers-wrap .map-layers-popover {
+    top: auto;
+    right: calc(64px + env(safe-area-inset-right, 0px));
+    bottom: calc(24px + env(safe-area-inset-bottom, 0px) + 52px + 12px + 48px);
+    max-height: min(72vh, calc(100dvh - var(--top-h, 52px) - 156px - env(safe-area-inset-bottom, 0px)));
   }
 
   .resident-home .bottom-actions-container,

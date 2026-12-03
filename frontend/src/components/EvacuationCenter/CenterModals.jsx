@@ -535,27 +535,6 @@ export function CenterFormModal({
     !centerForm.center_type ||
     selectedTypeRule?.allowed !== false;
 
-  const blockedTypeMessages =
-    mode === 'edit' && allowedCenterTypes
-      ? dynamicCenterTypes
-          .filter((t) => allowedCenterTypes[t.value] && allowedCenterTypes[t.value].allowed === false)
-          .map((t) => ({
-            code: t.value,
-            label: t.label,
-            reason: allowedCenterTypes[t.value].reason,
-          }))
-      : [];
-
-  const typeUsage = selectedTypeRule?.usage || null;
-  const hasExistingStructureOrFamilies = Boolean(
-    mode === 'edit' &&
-      typeUsage &&
-      (typeUsage.buildings > 0 ||
-        typeUsage.rooms > 0 ||
-        typeUsage.room_assigned_families > 0 ||
-        typeUsage.venue_assigned_families > 0)
-  );
-
   const stepperElement = (
     <div className="cfm-stepper-container">
       {/* Live announcement region for accessibility */}
@@ -772,31 +751,9 @@ export function CenterFormModal({
                   <span>{selectedTypeRule.reason}</span>
                 </div>
               )}
-              {mode === 'edit' && (selectedTypeRule?.warning || hasExistingStructureOrFamilies) && (
-                <div className="cfm-type-callout is-warning" role="status">
-                  <FontAwesomeIcon icon={faTriangleExclamation} style={{ marginTop: '2px' }} />
-                  <div>
-                    <div>
-                      {selectedTypeRule?.warning ||
-                        'Changing center type affects how buildings, rooms, and families are organized.'}
-                    </div>
-                    {blockedTypeMessages.length > 0 && (
-                      <ul className="cfm-type-callout-list">
-                        {blockedTypeMessages.map((b) => (
-                          <li key={b.code}>
-                            <strong>{b.label}:</strong> {b.reason}
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </div>
-                </div>
-              )}
-              {!selectedTypeRule?.warning && !hasExistingStructureOrFamilies && (
-                <p className="cfm-helper-text">
-                  {selectedCenterTypeOption?.description || 'Select a center type to set its structure.'}
-                </p>
-              )}
+              <p className="cfm-helper-text">
+                {selectedCenterTypeOption?.description || 'Select a center type to set its structure.'}
+              </p>
             </div>
 
             {isSingleVenue && (

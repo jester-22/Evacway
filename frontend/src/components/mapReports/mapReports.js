@@ -29,6 +29,13 @@ export function isBlockedRoadReport(report) {
   );
 }
 
+export function hasActiveRoadClosure(report) {
+  return (
+    report?.blocks_road === true ||
+    (Array.isArray(report?.closed_roads) && report.closed_roads.length > 0)
+  );
+}
+
 export function resolvePhotoUrl(path) {
   if (!path || typeof path !== "string") return "";
   if (/^(https?:|data:|blob:)/i.test(path)) return path;
@@ -689,11 +696,49 @@ export function createReportPopup(report, options = {}) {
     const statusVal = String(report.status || "").toLowerCase();
     const isResolved = statusVal === "resolved";
     const isValidated = statusVal === "validated";
+    let currentReport = report;
 
     let verifyBtn = null;
+    let resolveBtn = null;
+    let goBackBtn = null;
+
+    const showResolveButton = (label) => {
+      if (!resolveBtn) {
+        resolveBtn = document.createElement("button");
+        resolveBtn.type = "button";
+        resolveBtn.className = "map-report-btn-secondary";
+        resolveBtn.addEventListener("click", async (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          resolveBtn.disabled = true;
+          try {
+            const confirmed = await options.onResolve(currentReport);
+            if (confirmed !== true) {
+              resolveBtn.disabled = false;
+              return;
+            }
+            statusPill.className = "map-report-status-pill status-resolved";
+            statusPill.innerHTML = "";
+            const newDot = document.createElement("span");
+            newDot.className = "map-report-status-dot";
+            statusPill.append(newDot, document.createTextNode("Resolved"));
+            if (verifyBtn) {
+              verifyBtn.remove();
+              verifyBtn = null;
+            }
+            resolveBtn.remove();
+          } catch {
+            resolveBtn.disabled = false;
+          }
+        });
+      }
+
+      resolveBtn.textContent = label;
+      actionRow.insertBefore(resolveBtn, goBackBtn);
+    };
 
     // Verify / Validate button
-    if (!isValidated && !isResolved && typeof options.onVerify === "function") {
+    if (statusVal === "pending" && typeof options.onVerify === "function") {
       verifyBtn = document.createElement("button");
       verifyBtn.type = "button";
       verifyBtn.className = "map-report-btn-secondary";
@@ -703,11 +748,18 @@ export function createReportPopup(report, options = {}) {
         e.stopPropagation();
         verifyBtn.disabled = true;
         try {
-          const confirmed = await options.onVerify(report);
-          if (confirmed !== true) {
+          const verificationResult = await options.onVerify(report);
+          if (verificationResult !== true && verificationResult?.status !== "validated") {
             verifyBtn.disabled = false;
             return;
           }
+          currentReport = {
+            ...report,
+            ...(verificationResult && typeof verificationResult === "object"
+              ? verificationResult
+              : {}),
+            status: "validated",
+          };
           statusPill.className = "map-report-status-pill status-validated";
           statusPill.innerHTML = "";
           const newDot = document.createElement("span");
@@ -715,6 +767,11 @@ export function createReportPopup(report, options = {}) {
           statusPill.append(newDot, document.createTextNode("Validated"));
           verifyBtn.remove();
           verifyBtn = null;
+          if (typeof options.onResolve === "function") {
+            showResolveButton(
+              hasActiveRoadClosure(currentReport) ? "Reopen road" : "Resolve"
+            );
+          }
         } catch {
           verifyBtn.disabled = false;
         }
@@ -722,42 +779,20 @@ export function createReportPopup(report, options = {}) {
       actionRow.appendChild(verifyBtn);
     }
 
-    // Resolve / Reopen road button
-    if (!isResolved && typeof options.onResolve === "function") {
-      const resolveBtn = document.createElement("button");
-      resolveBtn.type = "button";
-      resolveBtn.className = "map-report-btn-secondary";
-      resolveBtn.textContent = isBlocked ? "Reopen road" : "Resolve";
-      resolveBtn.addEventListener("click", async (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        resolveBtn.disabled = true;
-        try {
-          const confirmed = await options.onResolve(report);
-          if (confirmed !== true) {
-            resolveBtn.disabled = false;
-            return;
-          }
-          statusPill.className = "map-report-status-pill status-resolved";
-          statusPill.innerHTML = "";
-          const newDot = document.createElement("span");
-          newDot.className = "map-report-status-dot";
-          statusPill.append(newDot, document.createTextNode("Resolved"));
-          if (verifyBtn) {
-            verifyBtn.remove();
-            verifyBtn = null;
-          }
-          resolveBtn.remove();
-        } catch {
-          resolveBtn.disabled = false;
-        }
-      });
-      actionRow.appendChild(resolveBtn);
+    // Only validated reports can be resolved. Reopen is shown only for an active road closure.
+    if (
+      !isResolved &&
+      isValidated &&
+      typeof options.onResolve === "function"
+    ) {
+      showResolveButton(
+        hasActiveRoadClosure(currentReport) ? "Reopen road" : "Resolve"
+      );
     }
 
     // Go back button (opens report details in Hazard Reports)
     if (typeof options.onEdit === "function") {
-      const goBackBtn = document.createElement("button");
+      goBackBtn = document.createElement("button");
       goBackBtn.type = "button";
       goBackBtn.className = "map-report-btn-ghost";
       goBackBtn.textContent = "Go back";

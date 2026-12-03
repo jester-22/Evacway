@@ -1480,21 +1480,25 @@
   .um-cards-wrapper {
     display: flex;
     flex-direction: column;
+    gap: 8px;
     width: 100%;
+    padding: 10px 12px;
+    background-color: var(--bg-2);
   }
 
   .um-user-card {
     position: relative;
-    border-bottom: 1px solid var(--divider);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
     background-color: var(--surface);
-    padding: 14px 16px;
+    padding: 12px 14px;
     display: flex;
     flex-direction: column;
     gap: 10px;
   }
 
   .um-user-card:last-child {
-    border-bottom: 0;
+    border-bottom: 1px solid var(--border);
   }
 
   .um-user-card.is-muted .um-card-name,
@@ -1575,6 +1579,7 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
+    justify-content: space-between;
     gap: 8px 12px;
     padding-left: 48px;
   }

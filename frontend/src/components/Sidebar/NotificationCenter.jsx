@@ -16,6 +16,7 @@ import {
 } from "@fortawesome/free-solid-svg-icons";
 import { useQueryClient } from "@tanstack/react-query";
 import { api } from "../../services/api";
+import { useAuth } from "../../context/AuthContext";
 import { queryKeys, useNotifications } from "../../hooks/useEvacuationQueries";
 import {
   getAlertSoundKind,
@@ -73,7 +74,20 @@ function formatPushActivationError(error) {
 const PUSH_DISMISSED_KEY = "evacway_push_prompt_dismissed";
 
 export default function NotificationCenter({ onSelect, audience = "staff" }) {
+  const { user } = useAuth();
   const isResidentAudience = audience === "resident";
+  const residentPushPreferenceKey =
+    isResidentAudience && user?.id != null
+      ? `evacway_resident_push_enabled:${user.id}`
+      : null;
+  const rememberResidentPushPreference = useCallback((enabled) => {
+    if (!residentPushPreferenceKey) return;
+    try {
+      localStorage.setItem(residentPushPreferenceKey, enabled ? "true" : "false");
+    } catch {
+      // Ignore storage errors; the subscription API remains authoritative.
+    }
+  }, [residentPushPreferenceKey]);
   const bellRef = useRef(null);
   const queryClient = useQueryClient();
   const notificationsQuery = useNotifications(
@@ -102,6 +116,7 @@ export default function NotificationCenter({ onSelect, audience = "staff" }) {
   const [residentCheckDelayed, setResidentCheckDelayed] = useState(false);
   const [residentReminderDismissed, setResidentReminderDismissed] = useState(false);
   const residentReminderDialogRef = useRef(null);
+  const residentPushSyncInFlightRef = useRef(false);
   const [justActivated, setJustActivated] = useState(false);
   const [pushDismissed, setPushDismissed] = useState(() => {
     try {
@@ -219,6 +234,8 @@ export default function NotificationCenter({ onSelect, audience = "staff" }) {
   }, [refetchNotifications]);
 
   const syncResidentPushSubscriptionState = useCallback(async () => {
+    if (residentPushSyncInFlightRef.current) return;
+    residentPushSyncInFlightRef.current = true;
     setPushMessage("");
     const supportsBrowserPush = Boolean(
       window.isSecureContext &&
@@ -230,6 +247,7 @@ export default function NotificationCenter({ onSelect, audience = "staff" }) {
       setResidentPushSupported(false);
       setPushState("unsupported");
       setSubscription(null);
+      residentPushSyncInFlightRef.current = false;
       return;
     }
     setResidentPushSupported(true);
@@ -243,25 +261,74 @@ export default function NotificationCenter({ onSelect, audience = "staff" }) {
         return;
       }
       const permissionBlocked = Notification.permission === "denied";
+      let explicitlyDisabled = false;
+      try {
+        explicitlyDisabled = residentPushPreferenceKey
+          ? localStorage.getItem(residentPushPreferenceKey) === "false"
+          : false;
+      } catch {
+        // Ignore storage errors and use the browser subscription state.
+      }
 
-      const registration = await getOrRegisterServiceWorker();
-      const existing = await registration?.pushManager?.getSubscription();
-      setSubscription(existing || null);
-      if (!existing) {
-        setResidentPushSupported(true);
+      if (explicitlyDisabled) {
+        setSubscription(null);
         setPushState(permissionBlocked ? "denied" : "inactive");
         return;
       }
 
-      const status = await api.getPushSubscriptionStatus(existing.endpoint);
-      setResidentPushSupported(true);
-      setPushState(permissionBlocked ? "denied" : status?.subscribed ? "active" : "inactive");
+      const registration = await getOrRegisterServiceWorker();
+      if (!registration?.pushManager) {
+        setSubscription(null);
+        setPushState(permissionBlocked ? "denied" : "inactive");
+        return;
+      }
+
+      const existing = await registration.pushManager.getSubscription();
+      if (existing) {
+        setSubscription(existing);
+        if (permissionBlocked) {
+          setPushState("denied");
+          return;
+        }
+
+        if (Notification.permission !== "granted") {
+          setPushState("inactive");
+          return;
+        }
+
+        await api.savePushSubscription(existing.toJSON());
+        rememberResidentPushPreference(true);
+        setPushState("active");
+        return;
+      }
+
+      setSubscription(null);
+      if (permissionBlocked) {
+        setPushState("denied");
+        return;
+      }
+
+      if (Notification.permission === "granted") {
+        const restored = await registration.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: decodeVapidKey(config.public_key),
+        });
+        await api.savePushSubscription(restored.toJSON());
+        setSubscription(restored);
+        rememberResidentPushPreference(true);
+        setPushState("active");
+        return;
+      }
+
+      setPushState("inactive");
     } catch (error) {
       setResidentPushSupported(true);
       setPushState(Notification.permission === "denied" ? "denied" : "inactive");
       setPushMessage(error.message || "Could not check evacuation alert settings.");
+    } finally {
+      residentPushSyncInFlightRef.current = false;
     }
-  }, []);
+  }, [rememberResidentPushPreference, residentPushPreferenceKey]);
 
   // Check push subscription status on mount and sync across components
   const syncPushSubscriptionState = useCallback(async () => {
@@ -503,6 +570,7 @@ export default function NotificationCenter({ onSelect, audience = "staff" }) {
       setSubscription(nextSubscription);
       setResidentPushSupported(true);
       setResidentReminderDismissed(true);
+      rememberResidentPushPreference(true);
       setPushState("active");
       setPushMessage("");
     } catch (error) {
@@ -511,7 +579,7 @@ export default function NotificationCenter({ onSelect, audience = "staff" }) {
     } finally {
       setPushBusy(false);
     }
-  }, []);
+  }, [rememberResidentPushPreference]);
 
   async function handleResidentPushDisable() {
     setPushBusy(true);
@@ -520,12 +588,14 @@ export default function NotificationCenter({ onSelect, audience = "staff" }) {
       const registration = await getOrRegisterServiceWorker();
       const currentSubscription = subscription || await registration?.pushManager?.getSubscription();
       if (!currentSubscription) {
+        rememberResidentPushPreference(false);
         setSubscription(null);
         setPushState("inactive");
         return;
       }
 
       const result = await api.removePushSubscription(currentSubscription.endpoint);
+      rememberResidentPushPreference(false);
       setResidentReminderDismissed(true);
       if (result.should_unsubscribe) {
         try {
@@ -756,7 +826,11 @@ export default function NotificationCenter({ onSelect, audience = "staff" }) {
     (
       pushState === "inactive" ||
       pushState === "denied" ||
-      (pushState === "checking" && residentCheckDelayed)
+      (
+        pushState === "checking" &&
+        residentCheckDelayed &&
+        Notification.permission !== "granted"
+      )
     );
   const showPushWarning = isResidentAudience
     ? residentPushNeedsAttention

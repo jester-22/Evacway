@@ -933,7 +933,11 @@ export default function ResidentRegistrations({ focusRegistrationId = null }) {
           ) : null}
         </div>
 
-        <div className="rr-table-box">
+        <div
+          className="rr-table-box rr-comparison-table-box"
+          role="region"
+          aria-label="Resident registration comparison table"
+        >
           <table className="rr-submitted-table rr-comparison-table">
             <thead>
               <tr>
@@ -951,8 +955,18 @@ export default function ResidentRegistrations({ focusRegistrationId = null }) {
                 return (
                   <tr key={field.id} className={matched ? "is-match" : "is-mismatch"}>
                     <td className="rr-field-col">{field.label}</td>
-                    <td className="rr-val-col">{submittedVal}</td>
-                    <td className="rr-val-col">{rosterVal}</td>
+                    <td className="rr-val-col">
+                      <span className="rr-comparison-cell-label" aria-hidden="true">
+                        Submitted
+                      </span>
+                      {submittedVal}
+                    </td>
+                    <td className="rr-val-col">
+                      <span className="rr-comparison-cell-label" aria-hidden="true">
+                        Roster
+                      </span>
+                      {rosterVal}
+                    </td>
                     <td className="rr-match-col">
                       <span className={`rr-cmp-icon ${matched ? "is-match" : "is-mismatch"}`}>
                         {matched ? (

@@ -106,7 +106,7 @@ import BuildingDetailsModal from "../../components/BuildingDetailsModal/Building
 import { AddBuildingModal, BuildingFormModal, CenterRoomModal, CenterFormModal } from "../../components/EvacuationCenter/CenterModals";
 import { displayEntityName } from "../../utils/displayEntityName";
 import { snapLngLatToPolygonEdge } from "../../utils/polygonSnap";
-import { isBlockedRoadReport } from "../../components/mapReports/mapReports";
+import { hasActiveRoadClosure } from "../../components/mapReports/mapReports";
 import "../resident/ResidentHome.css";
 import "../../components_css/AdminMap.css";
 
@@ -729,7 +729,7 @@ export default function AdminMap() {
           }
         );
       }
-      return true;
+      return result;
     } catch (err) {
       console.error("Failed to verify hazard report:", err);
       await appAlert(err.message || "Failed to validate hazard report.", {
@@ -741,18 +741,21 @@ export default function AdminMap() {
   }, [queryClient]);
 
   const handleResolveReport = useCallback(async (report) => {
+    const hasClosedRoads = hasActiveRoadClosure(report);
     const ok = await appConfirm(
-      `Mark Incident #${report.id} as resolved and reopen any affected road(s) for evacuation routing?`,
+      hasClosedRoads
+        ? `Mark Incident #${report.id} as resolved and reopen the affected road(s) for evacuation routing?`
+        : `Mark Incident #${report.id} as resolved?`,
       {
         title: `Resolve Incident #${report.id}?`,
-        confirmText: "Confirm Resolve",
+        confirmText: hasClosedRoads ? "Resolve & Reopen Road" : "Confirm Resolve",
         tone: "success",
       }
     );
     if (!ok) return false;
     try {
       let result = null;
-      if (isBlockedRoadReport(report)) {
+      if (hasClosedRoads) {
         result = await api.reopenRoad(report.id);
       } else {
         result = await api.validateHazardReport(report.id, "resolved");

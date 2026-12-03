@@ -868,7 +868,7 @@
   .mapboxgl-popup.ew-popup {
     position: fixed !important;
     top: auto !important;
-    bottom: calc(72px + env(safe-area-inset-bottom, 0px)) !important;
+    bottom: calc(88px + env(safe-area-inset-bottom, 0px)) !important;
     left: 50% !important;
     right: auto !important;
     transform: translateX(-50%) !important;
@@ -883,8 +883,8 @@
     pointer-events: auto !important;
     width: 100% !important;
     max-width: 100% !important;
-    max-height: calc(100vh - (190px + env(safe-area-inset-top, 0px) + env(safe-area-inset-bottom, 0px))) !important;
-    max-height: calc(100dvh - (190px + env(safe-area-inset-top, 0px) + env(safe-area-inset-bottom, 0px))) !important;
+    max-height: calc(100vh - (206px + env(safe-area-inset-top, 0px) + env(safe-area-inset-bottom, 0px))) !important;
+    max-height: calc(100dvh - (206px + env(safe-area-inset-top, 0px) + env(safe-area-inset-bottom, 0px))) !important;
     box-sizing: border-box !important;
     border-radius: 16px !important;
     padding: 14px !important;

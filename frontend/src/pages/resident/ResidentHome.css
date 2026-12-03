@@ -3459,6 +3459,18 @@
   bottom: 8px;
   z-index: 200;
   max-width: calc(100vw - 280px);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.resident-home .mapboxgl-ctrl-bottom-left .mapboxgl-ctrl {
+  margin: 0 !important;
+  float: none !important;
+}
+
+.resident-home .mapboxgl-ctrl-bottom-left .mapboxgl-ctrl:has(.mapboxgl-ctrl-logo) {
+  display: none !important;
 }
 
 .resident-home .mapboxgl-ctrl-attrib {
@@ -3726,6 +3738,7 @@
       bottom: calc(3px + env(safe-area-inset-bottom, 0px));
       transform: translateX(-50%);
       max-width: calc(100vw - 12px);
+      align-items: center;
     }
 
     .resident-home .mapboxgl-ctrl-attrib {
@@ -6962,7 +6975,7 @@
 
   .resident-home .bottom-actions-container,
   .resident-home .bottom-actions-container.mobile {
-    bottom: calc(24px + env(safe-area-inset-bottom, 0px));
+    bottom: calc(26px + env(safe-area-inset-bottom, 0px));
     left: 50%;
     right: auto;
     gap: var(--space-2);

@@ -11,7 +11,6 @@ import {
   X,
   PanelLeftClose,
   Building2,
-  Building,
   Home,
   Landmark,
   Pencil,
@@ -38,33 +37,20 @@ import {
   faRotateLeft,
   faChevronLeft,
   faMapPin,
-  faBuildingColumns,
-  faPlus,
   faDoorOpen,
   faPlay,
   faArrowsUpDownLeftRight,
   faTrashCan,
   faPhone,
-  faUsers,
-  faSpinner,
   faLayerGroup,
-  faLink,
-  faUnlink,
   faEye,
-  faCheckDouble,
-  faEllipsisVertical,
-  faPen,
   faChevronRight,
-  faChevronDown,
-  faChevronUp,
   faArrowsRotate,
   faCircleExclamation,
   faHome,
   faPlaceOfWorship,
   faWarehouse,
   faBuilding,
-  faHand,
-  faTriangleExclamation,
 } from "@fortawesome/free-solid-svg-icons";
 import {
   MapControlButton,
@@ -103,7 +89,7 @@ import DashboardMap, {
 import CenterPlacementFlow, { polygonToPoints } from "../../components/CenterPlacementFlow/CenterPlacementFlow";
 import RoomDetailsModal from "../../components/EvacuationCenter/RoomDetailsModal";
 import BuildingDetailsModal from "../../components/BuildingDetailsModal/BuildingDetailsModal";
-import { AddBuildingModal, BuildingFormModal, CenterRoomModal, CenterFormModal } from "../../components/EvacuationCenter/CenterModals";
+import { CenterFormModal } from "../../components/EvacuationCenter/CenterModals";
 import { displayEntityName } from "../../utils/displayEntityName";
 import { snapLngLatToPolygonEdge } from "../../utils/polygonSnap";
 import { hasActiveRoadClosure } from "../../components/mapReports/mapReports";
@@ -480,6 +466,20 @@ export default function AdminMap() {
   // Detailed rooms for the selected center
   const selectedCenterId =
     selectedCenter?.properties?.id ?? selectedCenter?.id ?? null;
+  const centerBuildings = useMemo(() => {
+    if (!buildingsGeoJSON?.features || !selectedCenterId) return [];
+    return buildingsGeoJSON.features.filter(
+      (feature) =>
+        String(feature.properties?.evacuation_center_id) ===
+        String(selectedCenterId)
+    );
+  }, [buildingsGeoJSON, selectedCenterId]);
+  const navigateToCenterStructure = useCallback((center) => {
+    const props = center?.properties || center || {};
+    const centerId = props.id ?? center?.id;
+    if (centerId == null) return;
+    navigate(`${basePath}/evacuation-centers/${encodeURIComponent(centerId)}?tab=structure`);
+  }, [basePath, navigate]);
   const selectedCenterRoomsQuery = useRooms(selectedCenterId, {
     enabled: Boolean(selectedCenterId),
   });
@@ -856,67 +856,13 @@ export default function AdminMap() {
   // Building Details & Selection state (Independent of center card)
   const [selectedBuildingId, setSelectedBuildingId] = useState(null);
   const [selectedBuildingDetail, setSelectedBuildingDetail] = useState(null);
-  const [buildingDetailsData, setBuildingDetailsData] = useState(null);
-  const [buildingDetailsLoading, setBuildingDetailsLoading] = useState(false);
-  const [buildingDetailsError, setBuildingDetailsError] = useState(null);
-  const [expandedStaffRoomIds, setExpandedStaffRoomIds] = useState({});
-  const [expandedStaffFamilyIds, setExpandedStaffFamilyIds] = useState({});
-  const [activeOverflowMenuId, setActiveOverflowMenuId] = useState(null);
-  const [renamingBuilding, setRenamingBuilding] = useState(null);
-  const [renameValue, setRenameValue] = useState("");
-  const [deletingBuilding, setDeletingBuilding] = useState(null);
-  const [managingRoomsBuilding, setManagingRoomsBuilding] = useState(null);
-  const [managingRoomIds, setManagingRoomIds] = useState([]);
+  const [buildingModalOpen, setBuildingModalOpen] = useState(false);
   const [redrawingBuildingId, setRedrawingBuildingId] = useState(null);
   const [mobileSheetSnap, setMobileSheetSnap] = useState("half");
-  const [buildingModalOpen, setBuildingModalOpen] = useState(false);
 
-  // Edit Building & Add/Edit Room Modal state
-  const [editBuildingModalOpen, setEditBuildingModalOpen] = useState(false);
-  const [editingBuilding, setEditingBuilding] = useState(null);
-  const [editingBuildingForm, setEditingBuildingForm] = useState({
-    name: "",
-    max_rooms: null,
-    floors: null,
-    status: "open",
-    notes: "",
-  });
-  const [savingBuildingModal, setSavingBuildingModal] = useState(false);
-  const [mapAddBuildingModalOpen, setMapAddBuildingModalOpen] = useState(false);
-  const [mapAddBuildingForm, setMapAddBuildingForm] = useState({
-    name: "",
-    max_rooms: null,
-    floors: null,
-    status: "open",
-    notes: "",
-  });
-
-  const [isAdminRoomModalOpen, setIsAdminRoomModalOpen] = useState(false);
-  const [roomModalMode, setRoomModalMode] = useState("add");
-  const [selectedRoomToEdit, setSelectedRoomToEdit] = useState(null);
-  const [adminRoomForm, setAdminRoomForm] = useState({
-    room_number: "",
-    family_slots: "5",
-    people_spaces: "25",
-    building_id: "",
-    floor: "",
-  });
-  const [savingAdminRoom, setSavingAdminRoom] = useState(false);
-
-  // Map Rooms view tab: "buildings" | "points"
-  const [mapRoomsTab, setMapRoomsTab] = useState("buildings");
-
-  // Room suggestions & building linking state
-  const [suggestions, setSuggestions] = useState([]);
-  const [loadingSuggestions, setLoadingSuggestions] = useState(false);
-  const [managingBuildingId, setManagingBuildingId] = useState(null);
-
-  // Add building details are collected in the shared form, then its outline is drawn on the map.
-  const [addBuildingStep, setAddBuildingStep] = useState(null);
   const [newBuildingPoints, setNewBuildingPoints] = useState([]);
   const [isDrawingBuilding, setIsDrawingBuilding] = useState(false);
   const [isSavingBuilding, setIsSavingBuilding] = useState(false);
-  const [panelHeaderMenuOpen, setPanelHeaderMenuOpen] = useState(false);
 
   // Building edit mode toolbar state
   const [buildingEditOriginalPoints, setBuildingEditOriginalPoints] = useState([]);
@@ -930,492 +876,28 @@ export default function AdminMap() {
   const [centerEditOriginalPoints, setCenterEditOriginalPoints] = useState([]);
   const [centerEditOriginalEntrances, setCenterEditOriginalEntrances] = useState([]);
 
-  // Close overflow menu when clicking outside
-  useEffect(() => {
-    function handleWindowClick(e) {
-      if (activeOverflowMenuId && !e.target.closest(".admin-bld-overflow-wrap")) {
-        setActiveOverflowMenuId(null);
-      }
-    }
-    window.addEventListener("click", handleWindowClick);
-    return () => window.removeEventListener("click", handleWindowClick);
-  }, [activeOverflowMenuId]);
-
-  // Fetch full building details when inline detail view is opened
-  useEffect(() => {
-    if (!selectedBuildingDetail) {
-      setBuildingDetailsData(null);
-      setBuildingDetailsError(null);
-      return;
-    }
-    const bId = selectedBuildingDetail.properties?.id ?? selectedBuildingDetail.id;
-    if (!bId) return;
-    setBuildingDetailsLoading(true);
-    setBuildingDetailsError(null);
-    api.getBuildingDetails(bId)
-      .then((res) => {
-        setBuildingDetailsData(res);
-      })
-      .catch((err) => {
-        console.error("Failed to load building details:", err);
-        setBuildingDetailsError("Failed to load details for this building.");
-      })
-      .finally(() => {
-        setBuildingDetailsLoading(false);
-      });
-  }, [selectedBuildingDetail]);
-
-  const handleSelectBuildingRow = useCallback((b) => {
-    if (!b) return;
-    const bId = b.properties?.id ?? b.id;
-    setSelectedBuildingId(bId);
-    setSelectedBuildingDetail(b);
-    const centroid = getPolygonCentroid(b.geometry);
-    if (centroid) {
-      setMapFocusLocation(centroid);
-    }
-  }, []);
-
   const handleBuildingClick = useCallback((building) => {
     if (!building) return;
-    const bId = building.properties?.id ?? building.id;
-    if (bId) {
-      setSelectedBuildingId(bId);
-      if (panelSubView === "map_rooms") {
-        setSelectedBuildingDetail(building);
-        const centroid = getPolygonCentroid(building.geometry);
-        if (centroid) {
-          setMapFocusLocation(centroid);
-        }
-      } else {
-        setBuildingModalOpen(true);
-      }
-    }
-  }, [panelSubView]);
+    const buildingId = building.properties?.id ?? building.id;
+    if (buildingId == null) return;
+    setSelectedBuildingId(buildingId);
+    const centroid = getPolygonCentroid(building.geometry);
+    if (centroid) setMapFocusLocation(centroid);
+    setBuildingModalOpen(true);
+  }, []);
 
   const handleCloseBuildingModal = useCallback(() => {
     setBuildingModalOpen(false);
     setSelectedBuildingId(null);
   }, []);
 
-  // Center buildings for selected center
-  const centerBuildings = useMemo(() => {
-    if (!buildingsGeoJSON?.features || !selectedCenterId) return [];
-    return buildingsGeoJSON.features.filter(
-      (f) => String(f.properties?.evacuation_center_id) === String(selectedCenterId)
-    );
-  }, [buildingsGeoJSON, selectedCenterId]);
-
-  // Unlinked rooms for selected center (rooms without building_id)
-  const unlinkedRooms = useMemo(() => {
-    return selectedCenterRooms.filter((r) => r.is_active !== false && !r.building_id);
-  }, [selectedCenterRooms]);
-
-  // Pending room suggestions (not yet linked)
-  const pendingSuggestions = useMemo(() => {
-    return suggestions.filter((s) => !s.is_already_linked);
-  }, [suggestions]);
-
-  // Fetch room suggestions when opening map rooms
-  useEffect(() => {
-    if (panelSubView === "map_rooms" && selectedCenterId) {
-      setLoadingSuggestions(true);
-      api.suggestRoomsForBuildings(selectedCenterId)
-        .then((res) => {
-          setSuggestions(res.suggestions || []);
-        })
-        .catch((err) => {
-          console.warn("Failed to load room suggestions:", err);
-          setSuggestions([]);
-        })
-        .finally(() => {
-          setLoadingSuggestions(false);
-        });
-    }
-  }, [panelSubView, selectedCenterId]);
-
-  const handleConfirmSuggestion = async (s) => {
-    try {
-      await api.updateBuilding(s.building_id, {
-        add_room_ids: [s.room_id],
-      });
-      await invalidateEvacuationQueries(queryClient);
-      await refetchBuildings();
-      setSuggestions((prev) =>
-        prev.map((item) =>
-          item.room_id === s.room_id ? { ...item, is_already_linked: true } : item
-        )
-      );
-      showPlacementToast(`Linked Room ${s.room_number} to ${s.building_name}`);
-    } catch (err) {
-      console.error("Failed to link room to building:", err);
-      showPlacementToast("Failed to link room.");
-    }
-  };
-
-  const handleConfirmAllSuggestions = async () => {
-    if (pendingSuggestions.length === 0) return;
-    try {
-      const grouped = {};
-      pendingSuggestions.forEach((s) => {
-        if (!grouped[s.building_id]) grouped[s.building_id] = [];
-        grouped[s.building_id].push(s.room_id);
-      });
-      for (const [bId, rIds] of Object.entries(grouped)) {
-        await api.updateBuilding(bId, {
-          add_room_ids: rIds,
-        });
-      }
-      await invalidateEvacuationQueries(queryClient);
-      await refetchBuildings();
-      setSuggestions((prev) =>
-        prev.map((item) => ({ ...item, is_already_linked: true }))
-      );
-      showPlacementToast(`Confirmed ${pendingSuggestions.length} room assignments`);
-    } catch (err) {
-      console.error("Failed to link all rooms:", err);
-      showPlacementToast("Failed to link some rooms.");
-    }
-  };
-
-  const handleUnlinkRoom = async (buildingId, roomId, roomNumber) => {
-    try {
-      await api.updateBuilding(buildingId, {
-        remove_room_ids: [roomId],
-      });
-      await invalidateEvacuationQueries(queryClient);
-      await refetchBuildings();
-      if (selectedCenterId) {
-        api.suggestRoomsForBuildings(selectedCenterId).then((res) => {
-          setSuggestions(res.suggestions || []);
-        });
-      }
-      showPlacementToast(`Unlinked Room ${roomNumber}`);
-      if (
-        selectedBuildingDetail &&
-        String(selectedBuildingDetail.properties?.id ?? selectedBuildingDetail.id) === String(buildingId)
-      ) {
-        api.getBuildingDetails(buildingId).then(setBuildingDetailsData).catch(() => {});
-      }
-    } catch (err) {
-      console.error("Failed to unlink room:", err);
-      showPlacementToast("Failed to unlink room.");
-    }
-  };
-
-  const handleDeleteRoomFromMap = async (rm) => {
-    const ok = await appConfirm(`Are you sure you want to delete Room ${rm.room_number}?`, {
-      title: `Delete Room ${rm.room_number}?`,
-      confirmText: "Delete Room",
-      danger: true,
-    });
-    if (!ok) return;
-    try {
-      await api.deleteRoom(rm.id);
-      await invalidateEvacuationQueries(queryClient);
-      await refetchBuildings();
-      showPlacementToast(`Room ${rm.room_number} deleted.`);
-      if (selectedBuildingDetail) {
-        const bId = selectedBuildingDetail.properties?.id ?? selectedBuildingDetail.id;
-        api.getBuildingDetails(bId).then(setBuildingDetailsData).catch(() => {});
-      }
-    } catch (err) {
-      console.error("Failed to delete room:", err);
-      showPlacementToast(err.message || "Failed to delete room.");
-    }
-  };
-
-  const handleStartEditBuilding = (b) => {
-    const props = b.properties || b;
-    const rawOperationalStatus = String(
-      props.operational_status || props.status || ""
-    ).toLowerCase();
-    const validOperationalStatus = ["open", "closed", "under_repair"].includes(
-      rawOperationalStatus
-    )
-      ? rawOperationalStatus
-      : "open";
-    setEditingBuilding(b);
-    setEditingBuildingForm({
-      name: props.name || "",
-      max_rooms: props.max_rooms != null ? Number(props.max_rooms) : null,
-      floors: props.floors != null ? Number(props.floors) : null,
-      status: validOperationalStatus,
-      notes: props.notes || "",
-    });
-    setEditBuildingModalOpen(true);
-  };
-
-  const handleSaveEditBuilding = async (e) => {
-    if (e && e.preventDefault) e.preventDefault();
-    if (!editingBuilding || !editingBuildingForm.name?.trim()) {
-      showPlacementToast("Building name is required.");
-      return;
-    }
-    const bId = editingBuilding.properties?.id ?? editingBuilding.id;
-    setSavingBuildingModal(true);
-    try {
-      const payload = {
-        name: editingBuildingForm.name.trim(),
-        max_rooms:
-          editingBuildingForm.max_rooms !== null && editingBuildingForm.max_rooms !== ""
-            ? Number(editingBuildingForm.max_rooms)
-            : null,
-        floors:
-          editingBuildingForm.floors !== null && editingBuildingForm.floors !== ""
-            ? Number(editingBuildingForm.floors)
-            : null,
-        status: editingBuildingForm.status || "open",
-        notes: editingBuildingForm.notes?.trim() || null,
-      };
-      await api.updateBuilding(bId, payload);
-      await invalidateEvacuationQueries(queryClient);
-      await refetchBuildings();
-      showPlacementToast(`Building "${payload.name}" updated successfully.`);
-      setEditBuildingModalOpen(false);
-      setEditingBuilding(null);
-      if (
-        selectedBuildingDetail &&
-        String(selectedBuildingDetail.properties?.id ?? selectedBuildingDetail.id) === String(bId)
-      ) {
-        api.getBuildingDetails(bId).then(setBuildingDetailsData).catch(() => {});
-        setSelectedBuildingDetail((prev) => ({
-          ...prev,
-          properties: { ...prev.properties, ...payload },
-        }));
-      }
-    } catch (err) {
-      console.error("Failed to update building:", err);
-      showPlacementToast(err.message || "Failed to update building.");
-    } finally {
-      setSavingBuildingModal(false);
-    }
-  };
-
-  const handleOpenAddRoomModalForBuilding = (buildingId) => {
-    setRoomModalMode("add");
-    setSelectedRoomToEdit(null);
-    setAdminRoomForm({
-      room_number: "",
-      family_slots: "5",
-      people_spaces: "25",
-      building_id: String(buildingId),
-      floor: "1",
-    });
-    setIsAdminRoomModalOpen(true);
-  };
-
-  const handleOpenEditRoomModalFromMap = (rm, buildingId) => {
-    setRoomModalMode("edit");
-    setSelectedRoomToEdit(rm);
-    setAdminRoomForm({
-      room_number: rm.room_number || "",
-      family_slots: String(rm.family_slots ?? 5),
-      people_spaces: String(rm.people_spaces ?? rm.capacity ?? 25),
-      building_id: String(buildingId),
-      floor: rm.floor != null ? String(rm.floor) : "",
-    });
-    setIsAdminRoomModalOpen(true);
-  };
-
-  const handleSaveAdminRoom = async (e) => {
-    if (e && e.preventDefault) e.preventDefault();
-    if (!adminRoomForm.room_number?.trim()) {
-      showPlacementToast("Room number is required.");
-      return;
-    }
-    if (!Number.isInteger(Number(adminRoomForm.family_slots)) || Number(adminRoomForm.family_slots) < 1) {
-      showPlacementToast("Family slots must be a whole number of at least 1.");
-      return;
-    }
-    if (!Number.isInteger(Number(adminRoomForm.people_spaces)) || Number(adminRoomForm.people_spaces) < 1) {
-      showPlacementToast("People spaces must be a whole number of at least 1.");
-      return;
-    }
-
-    setSavingAdminRoom(true);
-    try {
-      const parsedBId = adminRoomForm.building_id !== "" ? Number(adminRoomForm.building_id) : null;
-      const payload = {
-        room_number: adminRoomForm.room_number.trim(),
-        family_slots: Number(adminRoomForm.family_slots),
-        people_spaces: Number(adminRoomForm.people_spaces),
-        building_id: parsedBId,
-        floor: adminRoomForm.floor !== "" ? Number(adminRoomForm.floor) : (parsedBId != null ? 1 : null),
-      };
-
-      if (roomModalMode === "add") {
-        await api.addRoom(selectedCenterId, payload);
-        showPlacementToast(`Room ${payload.room_number} added.`);
-      } else {
-        await api.updateRoom(selectedRoomToEdit.id, payload);
-        showPlacementToast(`Room ${payload.room_number} updated.`);
-      }
-
-      setIsAdminRoomModalOpen(false);
-      setSelectedRoomToEdit(null);
-      await invalidateEvacuationQueries(queryClient);
-      await refetchBuildings();
-      if (selectedBuildingDetail) {
-        const bId = selectedBuildingDetail.properties?.id ?? selectedBuildingDetail.id;
-        api.getBuildingDetails(bId).then(setBuildingDetailsData).catch(() => {});
-      }
-    } catch (err) {
-      console.error("Failed to save room:", err);
-      showPlacementToast(err.message || "Failed to save room.");
-    } finally {
-      setSavingAdminRoom(false);
-    }
-  };
-
-  const handleSaveRename = async () => {
-    if (!renamingBuilding || !renameValue.trim()) return;
-    const bId = renamingBuilding.properties?.id ?? renamingBuilding.id;
-    try {
-      await api.updateBuilding(bId, { name: renameValue.trim() });
-      await invalidateEvacuationQueries(queryClient);
-      await refetchBuildings();
-      showPlacementToast(`Building renamed to "${renameValue.trim()}".`);
-      setRenamingBuilding(null);
-      if (
-        selectedBuildingDetail &&
-        String(selectedBuildingDetail.properties?.id ?? selectedBuildingDetail.id) === String(bId)
-      ) {
-        setSelectedBuildingDetail((prev) => ({
-          ...prev,
-          properties: { ...prev.properties, name: renameValue.trim() },
-        }));
-      }
-    } catch (err) {
-      console.error("Failed to rename building:", err);
-      showPlacementToast("Failed to rename building.");
-    }
-  };
-
-  const handleConfirmDeleteBuilding = async () => {
-    if (!deletingBuilding) return;
-    const bId = deletingBuilding.properties?.id ?? deletingBuilding.id;
-    try {
-      await api.deleteBuilding(bId);
-      await invalidateEvacuationQueries(queryClient);
-      await refetchBuildings();
-      showPlacementToast("Building deleted. Linked rooms unlinked.");
-      setDeletingBuilding(null);
-      if (
-        selectedBuildingDetail &&
-        String(selectedBuildingDetail.properties?.id ?? selectedBuildingDetail.id) === String(bId)
-      ) {
-        setSelectedBuildingDetail(null);
-        setSelectedBuildingId(null);
-      }
-    } catch (err) {
-      console.error("Failed to delete building:", err);
-      showPlacementToast("Failed to delete building.");
-    }
-  };
-
-  const handleSaveManageRooms = async () => {
-    if (!managingRoomsBuilding) return;
-    const bId = managingRoomsBuilding.properties?.id ?? managingRoomsBuilding.id;
-    const originalLinked = selectedCenterRooms
-      .filter((r) => String(r.building_id) === String(bId))
-      .map((r) => r.id);
-    const toAdd = managingRoomIds.filter((id) => !originalLinked.includes(id));
-    const toRemove = originalLinked.filter((id) => !managingRoomIds.includes(id));
-
-    try {
-      await api.updateBuilding(bId, {
-        add_room_ids: toAdd,
-        remove_room_ids: toRemove,
-      });
-      await invalidateEvacuationQueries(queryClient);
-      await refetchBuildings();
-      showPlacementToast("Building room assignments updated.");
-      setManagingRoomsBuilding(null);
-      if (
-        selectedBuildingDetail &&
-        String(selectedBuildingDetail.properties?.id ?? selectedBuildingDetail.id) === String(bId)
-      ) {
-        api.getBuildingDetails(bId).then(setBuildingDetailsData).catch(() => { });
-      }
-    } catch (err) {
-      console.error("Failed to update building rooms:", err);
-      showPlacementToast("Failed to update building rooms.");
-    }
-  };
-
-  // Open the shared building form, then collect the footprint on the map.
+  // Send building setup through the Evacuation Centers workflow.
   const startAddBuildingFlowForCenter = useCallback((center) => {
-    if (!center) return;
-    const props = center.properties || center;
-    const centerId = props.id ?? center.id;
-    setSelectedCenter(center);
-    setCenterModalOpen(false);
-    setPanelCollapsed(false);
-    setBottomSheetOpen(true);
-    setMapRoomsTab("buildings");
-    setSelectedBuildingDetail(null);
-    setSelectedBuildingId(null);
-    setRedrawingBuildingId(null);
-
-    // Focus map on center
-    const coords = getCenterCoordinates(center);
-    if (coords) {
-      setMapFocusLocation({
-        ...coords,
-        zoom: 18,
-        noPin: true,
-        requestedAt: Date.now(),
-      });
-    }
-
-    // Default next building name: "Building " + (existing buildings for this center + 1)
-    let bldCount = 0;
-    if (buildingsGeoJSON?.features) {
-      bldCount = buildingsGeoJSON.features.filter(
-        (b) => String(b.properties?.evacuation_center_id) === String(centerId)
-      ).length;
-    }
-    const defaultName = `Building ${bldCount + 1}`;
-
-    setIsDrawingBuilding(false);
-    setAddBuildingStep(null);
-    setNewBuildingPoints([]);
-    setMapAddBuildingForm({
-      name: defaultName,
-      max_rooms: null,
-      floors: null,
-      status: "open",
-      notes: "",
-    });
-    setMapAddBuildingModalOpen(true);
-    setPanelHeaderMenuOpen(false);
-  }, [buildingsGeoJSON]);
-
-  const handleBeginBuildingOutline = (e) => {
-    if (e?.preventDefault) e.preventDefault();
-    setMapAddBuildingModalOpen(false);
-    setPanelSubView("map_rooms");
-    setMapRoomsTab("buildings");
-    setIsDrawingBuilding(true);
-    setAddBuildingStep("draw");
-    setNewBuildingPoints([]);
-  };
+    navigateToCenterStructure(center);
+  }, [navigateToCenterStructure]);
 
   const handleDoubleTapFinish = useCallback(() => {
-    if (isDrawingBuilding && addBuildingStep === "draw") {
-      if (newBuildingPoints.length >= 3) {
-        const centerPoints = selectedCenter?.geometry ? polygonToPoints(selectedCenter.geometry) : [];
-        if (centerPoints.length >= 3 && !isBuildingInsideCenter(newBuildingPoints, centerPoints, true)) {
-          showPlacementToast("Building must stay inside the evacuation center boundary.");
-          return;
-        }
-        setIsDrawingBuilding(false);
-        showPlacementToast("Building outline finished. Save to add the building.");
-      } else {
-        showPlacementToast("Click at least 3 corners before finishing.");
-      }
-    } else if (isDrawingBuilding && redrawingBuildingId && isRedrawingBuildingFromScratch) {
+    if (isDrawingBuilding && redrawingBuildingId && isRedrawingBuildingFromScratch) {
       if (newBuildingPoints.length >= 3) {
         const centerPoints = selectedCenter?.geometry ? polygonToPoints(selectedCenter.geometry) : [];
         if (centerPoints.length >= 3 && !isBuildingInsideCenter(newBuildingPoints, centerPoints, true)) {
@@ -1427,7 +909,7 @@ export default function AdminMap() {
         showPlacementToast("Click at least 3 corners before finishing.");
       }
     }
-  }, [isDrawingBuilding, addBuildingStep, redrawingBuildingId, isRedrawingBuildingFromScratch, newBuildingPoints, selectedCenter]);
+  }, [isDrawingBuilding, redrawingBuildingId, isRedrawingBuildingFromScratch, newBuildingPoints, selectedCenter]);
 
   const handleBasemapBuildingClick = useCallback((pts) => {
     const centerPoints = selectedCenter?.geometry ? polygonToPoints(selectedCenter.geometry) : [];
@@ -1435,110 +917,39 @@ export default function AdminMap() {
       showPlacementToast("Building must stay inside the evacuation center boundary.");
       return;
     }
-    if (isDrawingBuilding && addBuildingStep === "draw") {
-      setNewBuildingPoints(pts);
-      showPlacementToast("Building outline selected. Review it, then save.");
-    } else if (isDrawingBuilding && redrawingBuildingId && (isRedrawingBuildingFromScratch || newBuildingPoints.length === 0)) {
+    if (isDrawingBuilding && redrawingBuildingId && (isRedrawingBuildingFromScratch || newBuildingPoints.length === 0)) {
       setNewBuildingPoints(pts);
       setIsRedrawingBuildingFromScratch(false);
       showPlacementToast("Basemap outline selected.");
     }
-  }, [isDrawingBuilding, addBuildingStep, redrawingBuildingId, isRedrawingBuildingFromScratch, newBuildingPoints.length, selectedCenter]);
-
-  const handleSaveMapBuilding = async () => {
-    if (newBuildingPoints.length < 3) {
-      showPlacementToast("Place at least 3 corners to define the building outline.");
-      setAddBuildingStep("draw");
-      setIsDrawingBuilding(true);
-      return;
-    }
-    const centerPoints = selectedCenter?.geometry ? polygonToPoints(selectedCenter.geometry) : [];
-    if (centerPoints.length >= 3 && !isBuildingInsideCenter(newBuildingPoints, centerPoints, true)) {
-      showPlacementToast("Building must stay inside the evacuation center boundary.");
-      setAddBuildingStep("draw");
-      setIsDrawingBuilding(true);
-      return;
-    }
-    if (!mapAddBuildingForm.name.trim()) {
-      showPlacementToast("Building name is required.");
-      return;
-    }
-    const coords = newBuildingPoints.map((p) => [Number(p.lng), Number(p.lat)]);
-    const first = coords[0];
-    const last = coords[coords.length - 1];
-    if (first[0] !== last[0] || first[1] !== last[1]) {
-      coords.push([first[0], first[1]]);
-    }
-
-    setIsSavingBuilding(true);
-    try {
-      if (redrawingBuildingId) {
-        await api.updateBuilding(redrawingBuildingId, {
-          coordinates: coords,
-        });
-        await invalidateEvacuationQueries(queryClient);
-        await refetchBuildings();
-        setIsDrawingBuilding(false);
-        setRedrawingBuildingId(null);
-        setNewBuildingPoints([]);
-        showPlacementToast("Building outline redrawn successfully.");
-      } else {
-        const savedName = mapAddBuildingForm.name.trim();
-
-        const created = await api.createBuilding(selectedCenterId, {
-          name: savedName,
-          coordinates: coords,
-          max_rooms: mapAddBuildingForm.max_rooms,
-          floors: mapAddBuildingForm.floors,
-          status: mapAddBuildingForm.status || "open",
-          notes: mapAddBuildingForm.notes?.trim() || null,
-        });
-        await invalidateEvacuationQueries(queryClient);
-        await refetchBuildings();
-
-        const createdId = created?.building?.id || created?.id || created?.data?.id;
-        if (createdId) {
-          setSelectedBuildingId(createdId);
-        }
-
-        setIsDrawingBuilding(false);
-        setAddBuildingStep(null);
-        setNewBuildingPoints([]);
-
-        // Small toast with "Back to center" link per change_3_deep_links
-        setSaveNotice({
-          message: `${savedName} added. Add rooms from the building details.`,
-          centerId: selectedCenterId,
-        });
-      }
-    } catch (err) {
-      console.error("Failed to save building:", err);
-      await appAlert(err.message || "Failed to save building.", {
-        title: "Save Building Failed",
-        tone: "danger",
-      });
-    } finally {
-      setIsSavingBuilding(false);
-    }
-  };
+  }, [isDrawingBuilding, redrawingBuildingId, isRedrawingBuildingFromScratch, newBuildingPoints.length, selectedCenter]);
 
   const handleCancelDrawingBuilding = () => {
     setIsDrawingBuilding(false);
-    // Restore building layer filter (un-hide the saved outline) if we were redrawing
-    if (redrawingBuildingId) {
-
-
-
-
-    }
     setRedrawingBuildingId(null);
     setIsRedrawingBuildingFromScratch(false);
-    setAddBuildingStep(null);
+    setSelectedBuildingDetail(null);
+    setSelectedBuildingId(null);
     setNewBuildingPoints([]);
     setBuildingEditOriginalPoints([]);
     setBuildingEditUndoStack([]);
     setBuildingEditBoundaryError(null);
-    setPanelHeaderMenuOpen(false);
+    setPanelSubView("details");
+    setPanelCollapsed(false);
+    setCenterModalOpen(Boolean(selectedCenter));
+    if (isMobile && selectedCenter) {
+      setMobileCentersSheetOpen(true);
+    }
+
+    if (deepLinkedBuildingId) {
+      const nextSearch = new URLSearchParams(window.location.search);
+      nextSearch.delete("building");
+      nextSearch.delete("mode");
+      const query = nextSearch.toString();
+      navigate(`${window.location.pathname}${query ? `?${query}` : ""}`, {
+        replace: true,
+      });
+    }
   };
 
   // Save building outline in edit mode (redrawingBuildingId is set)
@@ -1573,13 +984,22 @@ export default function AdminMap() {
       await refetchBuildings();
       // Set selectedCenter from refetched centers list by id (never from response copy)
       const bldId = redrawingBuildingId;
+      const centerId = selectedCenter?.properties?.id ?? selectedCenter?.id;
       setIsDrawingBuilding(false);
       setRedrawingBuildingId(null);
       setIsRedrawingBuildingFromScratch(false);
+      setSelectedBuildingDetail(null);
+      setSelectedBuildingId(bldId);
       setNewBuildingPoints([]);
       setBuildingEditOriginalPoints([]);
       setBuildingEditUndoStack([]);
       setBuildingEditBoundaryError(null);
+      setPanelSubView("details");
+      setPanelCollapsed(false);
+      setCenterModalOpen(centerId != null);
+      if (isMobile && centerId != null) {
+        setMobileCentersSheetOpen(true);
+      }
       // Set selectedCenter from refetched centers list by id (never from response copy)
       const selCenterId = selectedCenter?.id ?? selectedCenter?.properties?.id;
       if (selCenterId) {
@@ -1592,6 +1012,13 @@ export default function AdminMap() {
           if (match) setSelectedCenter(match);
         }
       }
+      const nextSearch = new URLSearchParams(window.location.search);
+      nextSearch.delete("building");
+      nextSearch.delete("mode");
+      const query = nextSearch.toString();
+      navigate(`${window.location.pathname}${query ? `?${query}` : ""}`, {
+        replace: true,
+      });
     } catch (err) {
       console.error("Failed to save building outline:", err);
       await appAlert(err.message || "Failed to save building outline.", {
@@ -1601,7 +1028,7 @@ export default function AdminMap() {
     } finally {
       setIsSavingBuilding(false);
     }
-  }, [redrawingBuildingId, newBuildingPoints, selectedCenter, queryClient, refetchBuildings]);
+  }, [redrawingBuildingId, newBuildingPoints, selectedCenter, queryClient, refetchBuildings, navigate, isMobile]);
 
   // Undo last vertex change
   const handleUndoBuildingEdit = useCallback(() => {
@@ -1651,10 +1078,7 @@ export default function AdminMap() {
     if (roomModalOpen) {
       handleCloseRoomModal();
     }
-    if (buildingModalOpen) {
-      handleCloseBuildingModal();
-    }
-  }, [roomModalOpen, buildingModalOpen, handleCloseRoomModal, handleCloseBuildingModal]);
+  }, [roomModalOpen, handleCloseRoomModal]);
 
   // Placement flow toast message (e.g. Entrance must be on outline)
   const showPlacementToast = (msg) => {
@@ -1671,7 +1095,7 @@ export default function AdminMap() {
   // Track if deep link center & mode=place have been initialized
   const handledModePlaceKeyRef = useRef("");
 
-  // Handle escape key to close room/building modal, cancel room placement, return to center details or close bottom sheet
+  // Handle escape key to close dialogs, cancel map editing, or close the bottom sheet.
   useEffect(() => {
     function handleKeyDown(e) {
       if (e.key === "Escape") {
@@ -1689,6 +1113,10 @@ export default function AdminMap() {
         }
         if (isDrawingBuilding) {
           setIsDrawingBuilding(false);
+          setRedrawingBuildingId(null);
+          setIsRedrawingBuildingFromScratch(false);
+          setSelectedBuildingDetail(null);
+          setSelectedBuildingId(null);
           setNewBuildingPoints([]);
           return;
         }
@@ -1773,65 +1201,80 @@ export default function AdminMap() {
   }, []);
 
   // Deep Link Handling: <route>?center=<id>&building=<id>&mode=<place|redraw|link_rooms>
-  const handledBuildingDeepLinkRef = useRef(false);
+  const handledBuildingDeepLinkRef = useRef(null);
+  const handledBuildingCenterFocusRef = useRef(null);
   useEffect(() => {
+    if (!deepLinkedCenterId) {
+      handledBuildingCenterFocusRef.current = null;
+      return;
+    }
     if (!centers?.features) return;
 
-    if (deepLinkedCenterId) {
-      const match = centers.features.find((c) => {
-        const id = c.properties?.id ?? c.id;
-        return String(id) === String(deepLinkedCenterId);
-      });
+    const match = centers.features.find((c) => {
+      const id = c.properties?.id ?? c.id;
+      return String(id) === String(deepLinkedCenterId);
+    });
 
-      if (match) {
-        setSelectedCenter(match);
-        setPanelCollapsed(false);
-        if (isMobile) {
-          setMobileCentersSheetOpen(true);
-        }
+    if (match) {
+      setSelectedCenter(match);
+      setPanelCollapsed(false);
+      if (isMobile) {
+        setMobileCentersSheetOpen(true);
+      }
 
-        const coords = getCenterCoordinates(match);
-        if (coords && !initialMode) {
-          setMapFocusLocation({
-            ...coords,
-            zoom: 17,
-          });
-        }
+      const coords = getCenterCoordinates(match);
+      const centerFocusKey = String(deepLinkedCenterId);
+      const isBuildingMapMode = ["place_building", "remap", "redraw"].includes(initialMode);
+      if (isBuildingMapMode) {
+        // The building deep link already focuses the map on the building.
+        // Keep that view when saving clears the mode/building query params.
+        handledBuildingCenterFocusRef.current = centerFocusKey;
+      } else if (coords && handledBuildingCenterFocusRef.current !== centerFocusKey) {
+        handledBuildingCenterFocusRef.current = centerFocusKey;
+        setMapFocusLocation({
+          ...coords,
+          zoom: 17,
+        });
+      }
 
-        const modeKey = `${deepLinkedCenterId}_${initialMode}`;
+      const modeKey = `${deepLinkedCenterId}_${initialMode}`;
 
-        // Read mode=place once and start the placement flow
-        if (initialMode === "place" && handledModePlaceKeyRef.current !== modeKey) {
-          handledModePlaceKeyRef.current = modeKey;
-          startPlacementFlow(match);
+      // Read mode=place once and start the placement flow
+      if (initialMode === "place" && handledModePlaceKeyRef.current !== modeKey) {
+        handledModePlaceKeyRef.current = modeKey;
+        startPlacementFlow(match);
 
-          // Remove mode=place from URL once read
-          const nextSearch = new URLSearchParams(window.location.search);
-          nextSearch.delete("mode");
-          const query = nextSearch.toString();
-          navigate(`${window.location.pathname}${query ? `?${query}` : ""}`, {
-            replace: true,
-          });
-        } else if (
-          (initialMode === "link_rooms" || initialMode === "add_building") &&
-          handledModePlaceKeyRef.current !== modeKey
-        ) {
-          handledModePlaceKeyRef.current = modeKey;
-          startAddBuildingFlowForCenter(match);
+        // Remove mode=place from URL once read
+        const nextSearch = new URLSearchParams(window.location.search);
+        nextSearch.delete("mode");
+        const query = nextSearch.toString();
+        navigate(`${window.location.pathname}${query ? `?${query}` : ""}`, {
+          replace: true,
+        });
+      } else if (
+        (initialMode === "link_rooms" || initialMode === "add_building") &&
+        handledModePlaceKeyRef.current !== modeKey
+      ) {
+        handledModePlaceKeyRef.current = modeKey;
+        startAddBuildingFlowForCenter(match);
 
-          const nextSearch = new URLSearchParams(window.location.search);
-          nextSearch.delete("mode");
-          const query = nextSearch.toString();
-          navigate(`${window.location.pathname}${query ? `?${query}` : ""}`, {
-            replace: true,
-          });
-        }
+        const nextSearch = new URLSearchParams(window.location.search);
+        nextSearch.delete("mode");
+        const query = nextSearch.toString();
+        navigate(`${window.location.pathname}${query ? `?${query}` : ""}`, {
+          replace: true,
+        });
       }
     }
   }, [centers, deepLinkedCenterId, initialMode, navigate, isMobile]);
 
   useEffect(() => {
-    if (!deepLinkedBuildingId || handledBuildingDeepLinkRef.current) return;
+    if (!deepLinkedBuildingId) {
+      handledBuildingDeepLinkRef.current = null;
+      return;
+    }
+    const buildingDeepLinkKey = `${deepLinkedBuildingId}:${initialMode || "view"}`;
+    if (handledBuildingDeepLinkRef.current === buildingDeepLinkKey) return;
     if (!buildingsGeoJSON?.features?.length) return;
 
     const matchedBuilding = buildingsGeoJSON.features.find((b) => {
@@ -1840,10 +1283,9 @@ export default function AdminMap() {
     });
     if (!matchedBuilding) return;
 
-    handledBuildingDeepLinkRef.current = true;
+    handledBuildingDeepLinkRef.current = buildingDeepLinkKey;
     const bId = matchedBuilding.properties?.id ?? matchedBuilding.id;
     setSelectedBuildingId(bId);
-    setSelectedBuildingDetail(matchedBuilding);
     setPanelCollapsed(false);
     if (isMobile) {
       setMobileCentersSheetOpen(true);
@@ -1865,17 +1307,18 @@ export default function AdminMap() {
     }
 
     if (["redraw", "remap", "place_building", "place"].includes(initialMode)) {
+      setSelectedBuildingDetail(matchedBuilding);
       const bOrigPoints = polygonToPoints(matchedBuilding.geometry);
       setBuildingEditOriginalPoints(bOrigPoints.length >= 3 ? bOrigPoints : []);
       setBuildingEditUndoStack([]);
       setIsRedrawingBuildingFromScratch(bOrigPoints.length < 3);
-      setPanelSubView("map_rooms");
-      setMapRoomsTab("buildings");
+      setPanelSubView("details");
       setRedrawingBuildingId(bId);
       setIsDrawingBuilding(true);
       // Initialize with existing polygon points so vertex handles appear for editing
       setNewBuildingPoints(bOrigPoints.length >= 3 ? bOrigPoints : []);
     } else {
+      setSelectedBuildingDetail(null);
       setBuildingModalOpen(true);
     }
   }, [deepLinkedBuildingId, buildingsGeoJSON, initialMode, isMobile, selectedCenter]);
@@ -2926,107 +2369,28 @@ export default function AdminMap() {
     const progressPct = totalCount > 0 ? Math.round((mappedCount / totalCount) * 100) : 0;
     const nextUnmappedRoom = unmappedRooms[0];
 
-    // Detail view for currently selected building (if any)
-    const bDetailProps = selectedBuildingDetail?.properties || selectedBuildingDetail || {};
-    const bDetailId = bDetailProps.id ?? selectedBuildingDetail?.id;
-    const bDetailData = buildingDetailsData?.building || buildingDetailsData || bDetailProps;
-    const detailedRooms = buildingDetailsData?.rooms || [];
-    const bDetailCap = bDetailData.total_capacity ?? bDetailData.capacity ?? bDetailProps.capacity ?? 0;
-    const bDetailOcc = bDetailData.total_occupied ?? bDetailData.occupied ?? bDetailData.occupancy ?? bDetailProps.occupied ?? bDetailProps.occupancy ?? 0;
-    const bDetailAssigned = bDetailData.total_assigned ?? bDetailData.assigned ?? bDetailProps.assigned ?? 0;
-    const bDetailPct = bDetailCap > 0 ? Math.min(100, Math.round((bDetailOcc / bDetailCap) * 100)) : (bDetailProps.occupancy_pct ?? bDetailProps.occupancy_percentage ?? 0);
-    const bDetailIsFullyAssigned = bDetailCap > 0 && bDetailAssigned >= bDetailCap;
-    const bDetailStatus = bDetailCap === 0 ? "Closed" : bDetailOcc >= bDetailCap ? "Full" : bDetailPct >= 70 ? "Near Capacity" : "Available";
-    const bDetailColor = bDetailCap === 0 ? "#94a3b8" : bDetailOcc >= bDetailCap ? "#dc2626" : bDetailPct >= 70 ? "#d97706" : "#16a34a";
+
 
     return (
       <div className="admin-map-rooms-panel-view">
         {/* FIXED HEADER */}
         <header className="admin-map-rooms-panel-header">
           <div className="admin-map-rooms-header-top">
-            {selectedBuildingDetail ? (
-              <button
-                type="button"
-                className="admin-map-back-link"
-                onClick={() => {
-                  setSelectedBuildingDetail(null);
-                  setSelectedBuildingId(null);
-                }}
-                aria-label="Back to buildings list"
-              >
-                <FontAwesomeIcon icon={faChevronLeft} />
-                <span>Buildings</span>
-              </button>
-            ) : addBuildingStep ? (
-              <button
-                type="button"
-                className="admin-map-back-link"
-                onClick={handleCancelDrawingBuilding}
-                aria-label="Cancel adding building"
-              >
-                <FontAwesomeIcon icon={faChevronLeft} />
-                <span>Cancel</span>
-              </button>
-            ) : mapRoomsTab === "points" ? (
-              <button
-                type="button"
-                className="admin-map-back-link"
-                onClick={() => setMapRoomsTab("buildings")}
-                aria-label="Back to buildings"
-              >
-                <FontAwesomeIcon icon={faChevronLeft} />
-                <span>Buildings</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="admin-map-back-link"
-                onClick={() => {
-                  setPanelSubView("details");
-                  setSelectedBuildingId(null);
-                  setSelectedBuildingDetail(null);
-                }}
-                aria-label="Back to center details"
-              >
-                <FontAwesomeIcon icon={faChevronLeft} />
-                <span>Back</span>
-              </button>
-            )}
+            <button
+              type="button"
+              className="admin-map-back-link"
+              onClick={() => {
+                setPanelSubView("details");
+                setSelectedBuildingId(null);
+                setSelectedBuildingDetail(null);
+              }}
+              aria-label="Back to center details"
+            >
+              <FontAwesomeIcon icon={faChevronLeft} />
+              <span>Back</span>
+            </button>
 
             <div style={{ display: "flex", alignItems: "center", gap: 6, marginLeft: "auto" }}>
-              {!selectedBuildingDetail && !addBuildingStep && mapRoomsTab === "buildings" && (
-                <div style={{ position: "relative" }}>
-                  <button
-                    type="button"
-                    className="admin-map-panel-collapse-trigger"
-                    onClick={() => setPanelHeaderMenuOpen((prev) => !prev)}
-                    title="More options"
-                    aria-label="More options"
-                    aria-expanded={panelHeaderMenuOpen}
-                  >
-                    <FontAwesomeIcon icon={faEllipsisVertical} />
-                  </button>
-                  {panelHeaderMenuOpen && (
-                    <div
-                      className="admin-bld-dropdown-menu"
-                      style={{ right: 0, left: "auto", top: "100%", width: 220, zIndex: 100 }}
-                    >
-                      <button
-                        type="button"
-                        className="admin-bld-menu-item"
-                        onClick={() => {
-                          setPanelHeaderMenuOpen(false);
-                          setMapRoomsTab("points");
-                        }}
-                      >
-                        <FontAwesomeIcon icon={faLocationDot} />
-                        <span>Place room points (advanced)</span>
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
-
               {!isMobile ? (
                 <button
                   type="button"
@@ -3051,23 +2415,14 @@ export default function AdminMap() {
           </div>
 
           <div className="admin-map-rooms-title-group">
-            <h2>
-              {selectedBuildingDetail
-                ? (bDetailProps.name || "Building Details")
-                : addBuildingStep
-                  ? "Add Building"
-                  : mapRoomsTab === "points"
-                    ? "Place Room Points"
-                    : "Buildings"}
-            </h2>
+            <h2>Place Room Points</h2>
             <div className="admin-map-rooms-center-name">
               {props.name || "Evacuation Center"}
             </div>
           </div>
 
           {/* Progress Line (Only shown in advanced room points mode) */}
-          {mapRoomsTab === "points" && !selectedBuildingDetail && !addBuildingStep && (
-            <div className="admin-map-progress-box">
+          <div className="admin-map-progress-box">
               <div className="admin-map-progress-label">
                 <span>{mappedCount} of {totalCount} rooms placed</span>
                 <span>{progressPct}%</span>
@@ -3078,853 +2433,12 @@ export default function AdminMap() {
                   style={{ width: `${progressPct}%` }}
                 />
               </div>
-            </div>
-          )}
+          </div>
         </header>
 
         {/* SINGLE SCROLLING BODY */}
         <div className="admin-map-rooms-scroll-body">
-          {selectedBuildingDetail ? (
-            /* ========================================================
-               INLINE BUILDING DETAIL VIEW
-               ======================================================== */
-            <div className="admin-bld-detail-view">
-              <header className="admin-bld-detail-header" style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                <button
-                  type="button"
-                  className="admin-bld-detail-back-btn"
-                  onClick={() => {
-                    setSelectedBuildingDetail(null);
-                    setSelectedBuildingId(null);
-                  }}
-                >
-                  <FontAwesomeIcon icon={faArrowLeft} />
-                  <span>Back</span>
-                </button>
-                <div className="admin-bld-detail-title" style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                  {bDetailProps.name || "Building"}
-                </div>
-                <div style={{ display: "inline-flex", gap: "6px", marginLeft: "auto" }}>
-                  <button
-                    type="button"
-                    className="admin-guided-btn"
-                    style={{ height: 30, minHeight: 30, padding: "0 8px", fontSize: 11 }}
-                    onClick={() => handleStartEditBuilding(selectedBuildingDetail)}
-                    title="Edit building details & room limit"
-                  >
-                    <FontAwesomeIcon icon={faPen} style={{ marginRight: 4 }} />
-                    <span>Edit</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="admin-guided-btn is-primary"
-                    style={{ height: 30, minHeight: 30, padding: "0 8px", fontSize: 11 }}
-                    onClick={() => handleOpenAddRoomModalForBuilding(bDetailId)}
-                    title="Add a new room to this building"
-                  >
-                    <FontAwesomeIcon icon={faPlus} style={{ marginRight: 4 }} />
-                    <span>Add Room</span>
-                  </button>
-                </div>
-              </header>
-
-              {buildingDetailsLoading ? (
-                <div className="admin-bld-skeleton-row" style={{ height: "120px" }} />
-              ) : buildingDetailsError ? (
-                <div className="admin-bld-error-state">
-                  <span>{buildingDetailsError}</span>
-                  <button
-                    type="button"
-                    className="admin-bld-retry-btn"
-                    onClick={() => {
-                      if (bDetailId) {
-                        setBuildingDetailsLoading(true);
-                        api.getBuildingDetails(bDetailId)
-                          .then(setBuildingDetailsData)
-                          .catch(() => setBuildingDetailsError("Retry failed."))
-                          .finally(() => setBuildingDetailsLoading(false));
-                      }
-                    }}
-                  >
-                    Retry
-                  </button>
-                </div>
-              ) : (
-                <>
-                  {/* Summary Card */}
-                  <div className="admin-bld-detail-summary-card">
-                    <div className="admin-bld-detail-summary-row">
-                      <span style={{ color: "#64748b" }}>Occupancy</span>
-                      <span style={{ fontWeight: 600 }}>
-                        {bDetailOcc} of {bDetailCap} here · {bDetailAssigned} assigned
-                      </span>
-                    </div>
-                    <div className="admin-bld-detail-summary-row">
-                      <span style={{ color: "#64748b" }}>Status</span>
-                      <div style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
-                        {bDetailIsFullyAssigned && (
-                          <span
-                            style={{
-                              fontWeight: 600,
-                              fontSize: "11px",
-                              color: "#475569",
-                              padding: "2px 8px",
-                              borderRadius: "4px",
-                              background: "#f1f5f9",
-                              border: "1px solid #cbd5e1",
-                            }}
-                          >
-                            Fully assigned
-                          </span>
-                        )}
-                        <span
-                          style={{
-                            fontWeight: 600,
-                            color: bDetailColor,
-                            padding: "2px 8px",
-                            borderRadius: "4px",
-                            background: `${bDetailColor}18`,
-                            border: `1px solid ${bDetailColor}40`,
-                          }}
-                        >
-                          {bDetailStatus}
-                        </span>
-                      </div>
-                    </div>
-                    <div className="admin-bld-detail-summary-row">
-                      <span style={{ color: "#64748b" }}>Rooms</span>
-                      <span style={{ fontWeight: 600 }}>
-                        {detailedRooms.length > 0 ? `${detailedRooms.length} rooms` : "0 rooms"}
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* Redraw Outline Action */}
-                  <button
-                    type="button"
-                    className="admin-bld-redraw-btn"
-                    onClick={() => {
-                      setIsDrawingBuilding(true);
-                      const bOrigPoints = polygonToPoints(selectedBuildingDetail?.geometry);
-                      setBuildingEditOriginalPoints(bOrigPoints.length >= 3 ? bOrigPoints : []);
-                      setBuildingEditUndoStack([]);
-                      setBuildingEditBoundaryError(null);
-                      setIsRedrawingBuildingFromScratch(bOrigPoints.length < 3);
-                      setRedrawingBuildingId(bDetailId);
-                      // Initialize with existing polygon points so vertex handles appear for editing
-                      setNewBuildingPoints(bOrigPoints.length >= 3 ? bOrigPoints : []);
-                    }}
-                  >
-                    <FontAwesomeIcon icon={faArrowsRotate} />
-                    <span>Redraw outline on map</span>
-                  </button>
-
-                  {/* Rooms & Staff Assigned Families Section */}
-                  <div className="admin-bld-rooms-section">
-                    <div className="admin-bld-rooms-heading" style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                      <span>Rooms & Occupants ({detailedRooms.length})</span>
-                      <button
-                        type="button"
-                        style={{
-                          background: "#eff6ff",
-                          border: "1px solid #bfdbfe",
-                          borderRadius: "4px",
-                          color: "#1d4ed8",
-                          fontSize: "11px",
-                          fontWeight: 600,
-                          padding: "2px 8px",
-                          cursor: "pointer",
-                          display: "inline-flex",
-                          alignItems: "center",
-                          gap: "4px",
-                        }}
-                        onClick={() => handleOpenAddRoomModalForBuilding(bDetailId)}
-                        title="Add room to this building"
-                      >
-                        <FontAwesomeIcon icon={faPlus} />
-                        <span>Add Room</span>
-                      </button>
-                    </div>
-
-                    {detailedRooms.length === 0 ? (
-                      <div style={{ fontSize: "13px", color: "#64748b", padding: "8px 0" }}>
-                        No rooms linked to this building yet. Use "+ Add Room" or "Link / unlink rooms" from the buildings menu.
-                      </div>
-                    ) : (
-                      <div className="admin-bld-rooms-list">
-                        {detailedRooms.map((rm) => {
-                          const isStaffExpanded = expandedStaffRoomIds[rm.id];
-                          const fams = rm.assigned_families || rm.families || [];
-                          return (
-                            <div key={rm.id} className="admin-bld-room-card">
-                              <div className="admin-bld-room-top" style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "6px" }}>
-                                <span className="admin-bld-room-num">
-                                  Room {rm.room_number}
-                                </span>
-                                <span className="admin-bld-room-cap">
-                                  {rm.occupied || 0} of {rm.capacity || 0} here · {rm.assigned ?? 0} assigned
-                                </span>
-                                <div style={{ marginLeft: "auto", display: "inline-flex", alignItems: "center", gap: "6px" }}>
-                                  <button
-                                    type="button"
-                                    style={{
-                                      background: "none",
-                                      border: "none",
-                                      cursor: "pointer",
-                                      padding: "2px 6px",
-                                      borderRadius: "4px",
-                                      fontSize: "11px",
-                                      color: "#64748b",
-                                    }}
-                                    onClick={() => handleOpenEditRoomModalFromMap(rm, bDetailId)}
-                                    title={`Edit Room ${rm.room_number}`}
-                                  >
-                                    <FontAwesomeIcon icon={faPen} />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    style={{
-                                      background: "none",
-                                      border: "none",
-                                      cursor: "pointer",
-                                      padding: "2px 6px",
-                                      borderRadius: "4px",
-                                      fontSize: "11px",
-                                      color: "#d97706",
-                                    }}
-                                    onClick={() => handleUnlinkRoom(bDetailId, rm.id, rm.room_number)}
-                                    title={`Remove Room ${rm.room_number} from this building (unlink)`}
-                                  >
-                                    <FontAwesomeIcon icon={faUnlink} />
-                                    <span style={{ marginLeft: "3px" }}>Unlink</span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    style={{
-                                      background: "none",
-                                      border: "none",
-                                      cursor: rm.assigned > 0 || rm.occupied > 0 ? "not-allowed" : "pointer",
-                                      padding: "2px 6px",
-                                      borderRadius: "4px",
-                                      fontSize: "11px",
-                                      color: rm.assigned > 0 || rm.occupied > 0 ? "#cbd5e1" : "#dc2626",
-                                    }}
-                                    disabled={rm.assigned > 0 || rm.occupied > 0}
-                                    onClick={() => handleDeleteRoomFromMap(rm)}
-                                    title={rm.assigned > 0 || rm.occupied > 0 ? "Cannot delete: residents assigned" : `Delete Room ${rm.room_number}`}
-                                  >
-                                    <FontAwesomeIcon icon={faTrashCan} />
-                                  </button>
-                                </div>
-                              </div>
-
-                              {/* Staff expandable families */}
-                              {fams.length > 0 ? (
-                                <>
-                                  <button
-                                    type="button"
-                                    className="admin-bld-families-toggle"
-                                    onClick={() => {
-                                      setExpandedStaffRoomIds((prev) => ({
-                                        ...prev,
-                                        [rm.id]: !prev[rm.id],
-                                      }));
-                                    }}
-                                  >
-                                    <FontAwesomeIcon icon={faUsers} />
-                                    <span>
-                                      Assigned families ({fams.length})
-                                    </span>
-                                    <FontAwesomeIcon
-                                      icon={isStaffExpanded ? faChevronUp : faChevronDown}
-                                      className="admin-bld-chevron"
-                                    />
-                                  </button>
-
-                                  {isStaffExpanded && (
-                                    <div className="admin-bld-families-list">
-                                      {fams.map((f, idx) => {
-                                        const famKey = `${rm.id}-fam-${f.family_id || idx}`;
-                                        const isFamExpanded = Boolean(expandedStaffFamilyIds[famKey]);
-                                        const fMembers = Array.isArray(f.members) ? f.members : [];
-                                        const fMemberCount =
-                                          fMembers.length || Number(f.assigned_members ?? f.member_count ?? 1);
-                                        const isFCheckedIn = Boolean(f.is_checked_in);
-                                        const fStatusChip =
-                                          f.checkin_status ||
-                                          (isFCheckedIn ? "Checked in" : "Not yet arrived");
-                                        return (
-                                          <div key={f.family_id || idx} className="admin-bld-family-item">
-                                            <button
-                                              type="button"
-                                              onClick={() =>
-                                                setExpandedStaffFamilyIds((prev) => ({
-                                                  ...prev,
-                                                  [famKey]: !prev[famKey],
-                                                }))
-                                              }
-                                              aria-expanded={isFamExpanded}
-                                              style={{
-                                                width: "100%",
-                                                background: "transparent",
-                                                border: "none",
-                                                padding: 0,
-                                                margin: 0,
-                                                textAlign: "left",
-                                                cursor: "pointer",
-                                                fontFamily: "inherit",
-                                              }}
-                                            >
-                                              <div
-                                                className="admin-bld-family-name"
-                                                style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" }}
-                                              >
-                                                <span>
-                                                  {f.head_name || "Family"} ({fMemberCount} {fMemberCount === 1 ? "member" : "members"})
-                                                </span>
-                                                <div style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
-                                                  <span
-                                                    style={{
-                                                      padding: "2px 7px",
-                                                      borderRadius: "999px",
-                                                      fontSize: "10px",
-                                                      fontWeight: 700,
-                                                      backgroundColor: isFCheckedIn ? "#dcfce7" : "#f1f5f9",
-                                                      color: isFCheckedIn ? "#166534" : "#475569",
-                                                      border: isFCheckedIn ? "none" : "1px solid #cbd5e1",
-                                                      whiteSpace: "nowrap",
-                                                    }}
-                                                  >
-                                                    {fStatusChip}
-                                                  </span>
-                                                  <FontAwesomeIcon
-                                                    icon={isFamExpanded ? faChevronUp : faChevronDown}
-                                                    style={{ fontSize: "10px", color: "#64748b" }}
-                                                  />
-                                                </div>
-                                              </div>
-                                              <div className="admin-bld-family-meta">
-                                                Contact: {f.contact_number || f.contact || "N/A"}
-                                                {f.special_needs?.length > 0 && (
-                                                  <span style={{ marginLeft: "6px", color: "#d97706", fontWeight: 600 }}>
-                                                    [{f.special_needs.join(", ")}]
-                                                  </span>
-                                                )}
-                                              </div>
-                                            </button>
-
-                                            {isFamExpanded && (
-                                              <div
-                                                style={{
-                                                  marginTop: "6px",
-                                                  paddingTop: "6px",
-                                                  borderTop: "1px solid #e2e8f0",
-                                                  display: "flex",
-                                                  flexDirection: "column",
-                                                  gap: "4px",
-                                                }}
-                                              >
-                                                <div
-                                                  style={{
-                                                    display: "flex",
-                                                    alignItems: "center",
-                                                    justifyContent: "space-between",
-                                                    fontSize: "11px",
-                                                    fontWeight: 600,
-                                                    color: "#64748b",
-                                                  }}
-                                                >
-                                                  <span>
-                                                    {fMemberCount} {fMemberCount === 1 ? "member" : "members"}
-                                                  </span>
-                                                  <span>Total: {rm.assigned ?? 0} assigned</span>
-                                                </div>
-                                                {fMembers.map((mem, mIdx) => {
-                                                  const memName =
-                                                    typeof mem === "string"
-                                                      ? mem
-                                                      : mem.full_name || mem.name || "Family Member";
-                                                  const hasMemCheckin =
-                                                    mem &&
-                                                    typeof mem === "object" &&
-                                                    (typeof mem.is_checked_in === "boolean" ||
-                                                      mem.checked_in_at !== undefined ||
-                                                      Boolean(mem.checkin_status));
-                                                  const memCheckedIn = Boolean(
-                                                    mem?.is_checked_in || mem?.checked_in_at
-                                                  );
-                                                  const memChip =
-                                                    mem?.checkin_status ||
-                                                    (memCheckedIn ? "Checked in" : "Not yet arrived");
-                                                  return (
-                                                    <div
-                                                      key={mem?.resident_id || `m-${mIdx}`}
-                                                      style={{
-                                                        display: "flex",
-                                                        alignItems: "center",
-                                                        justifyContent: "space-between",
-                                                        gap: "6px",
-                                                        padding: "4px 6px",
-                                                        background: "#ffffff",
-                                                        border: "1px solid #e2e8f0",
-                                                        borderRadius: "4px",
-                                                        fontSize: "11.5px",
-                                                        color: "#1e293b",
-                                                      }}
-                                                    >
-                                                      <span>{memName}</span>
-                                                      {hasMemCheckin && (
-                                                        <span
-                                                          style={{
-                                                            padding: "1px 6px",
-                                                            borderRadius: "999px",
-                                                            fontSize: "9.5px",
-                                                            fontWeight: 700,
-                                                            backgroundColor: memCheckedIn ? "#dcfce7" : "#f1f5f9",
-                                                            color: memCheckedIn ? "#166534" : "#475569",
-                                                            border: memCheckedIn ? "none" : "1px solid #cbd5e1",
-                                                            whiteSpace: "nowrap",
-                                                          }}
-                                                        >
-                                                          {memChip}
-                                                        </span>
-                                                      )}
-                                                    </div>
-                                                  );
-                                                })}
-                                              </div>
-                                            )}
-                                          </div>
-                                        );
-                                      })}
-                                    </div>
-                                  )}
-                                </>
-                              ) : (
-                                <div className="admin-bld-empty-families">
-                                  No occupants assigned to this room.
-                                </div>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-                </>
-              )}
-            </div>
-          ) : mapRoomsTab === "buildings" ? (
-            /* ========================================================
-               BUILDINGS TAB
-               ======================================================== */
-            <>
-              {/* 1. ROOM SUGGESTIONS BANNER */}
-              {loadingSuggestions && (
-                <div className="admin-map-families-loading">
-                  <FontAwesomeIcon icon={faSpinner} spin className="admin-map-spinner-icon" />
-                  <span>Checking for rooms inside building outlines...</span>
-                </div>
-              )}
-
-              {!loadingSuggestions && pendingSuggestions.length > 0 && (
-                <div className="admin-map-suggestions-box">
-                  <div className="admin-map-suggestions-header">
-                    <div className="admin-map-suggestions-title">
-                      <FontAwesomeIcon icon={faLink} />
-                      <span>Suggested Room Assignments ({pendingSuggestions.length})</span>
-                    </div>
-                  </div>
-                  <div className="admin-map-suggestions-desc">
-                    These rooms have coordinates located inside building footprints. Confirm each assignment or confirm all at once:
-                  </div>
-
-                  <button
-                    type="button"
-                    className="admin-map-confirm-all-btn"
-                    onClick={handleConfirmAllSuggestions}
-                  >
-                    <FontAwesomeIcon icon={faCheckDouble} />
-                    <span>Confirm All ({pendingSuggestions.length})</span>
-                  </button>
-
-                  <div className="admin-map-suggestions-list" role="list">
-                    {pendingSuggestions.map((s) => (
-                      <div key={s.room_id} className="admin-map-suggestion-item" role="listitem">
-                        <div className="admin-map-suggestion-info">
-                          <span className="admin-map-suggestion-room-tag">Room {s.room_number}</span>
-                          <span className="admin-map-suggestion-arrow">→</span>
-                          <span className="admin-map-suggestion-building-tag">{s.building_name}</span>
-                        </div>
-                        <button
-                          type="button"
-                          className="admin-map-suggestion-confirm-btn"
-                          onClick={() => handleConfirmSuggestion(s)}
-                          title={`Link Room ${s.room_number} to ${s.building_name}`}
-                        >
-                          <FontAwesomeIcon icon={faCheck} /> Confirm
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* Draw-only step after the shared Add Building form */}
-              {addBuildingStep ? (
-                <div className="admin-map-building-draw-panel">
-                  <div className="admin-map-building-draw-heading">
-                    <div>
-                      <h3>Place building outline</h3>
-                      <p>Draw the footprint for <strong>{mapAddBuildingForm.name || "this building"}</strong> on the map. Click corners, then double-click to finish.</p>
-                    </div>
-                    <span className={`admin-map-building-draw-count ${newBuildingPoints.length >= 3 ? "is-ready" : ""}`}>
-                      {newBuildingPoints.length} / 3 corners
-                    </span>
-                  </div>
-                  <p className="admin-map-building-draw-note">You can also select an existing map footprint. Rooms can be added from the building after it is created.</p>
-                  <div className="admin-map-building-draw-actions">
-                    <button type="button" className="admin-guided-btn" onClick={() => setNewBuildingPoints((points) => points.slice(0, -1))} disabled={!newBuildingPoints.length || isSavingBuilding}>
-                      <FontAwesomeIcon icon={faRotateLeft} /> Undo
-                    </button>
-                    <button type="button" className="admin-guided-btn" onClick={() => { setNewBuildingPoints([]); setIsDrawingBuilding(true); }} disabled={!newBuildingPoints.length || isSavingBuilding}>
-                      Clear
-                    </button>
-                    <button type="button" className="admin-guided-btn is-danger" onClick={handleCancelDrawingBuilding} disabled={isSavingBuilding}>
-                      Cancel
-                    </button>
-                    {isDrawingBuilding ? (
-                      <button type="button" className="admin-guided-btn is-primary" onClick={handleDoubleTapFinish} disabled={newBuildingPoints.length < 3 || isSavingBuilding}>
-                        Finish outline
-                      </button>
-                    ) : (
-                      <button type="button" className="admin-guided-btn" onClick={() => setIsDrawingBuilding(true)} disabled={newBuildingPoints.length < 3 || isSavingBuilding}>
-                        Continue drawing
-                      </button>
-                    )}
-                    <button type="button" className="admin-guided-btn is-primary" onClick={handleSaveMapBuilding} disabled={isSavingBuilding || isDrawingBuilding || newBuildingPoints.length < 3}>
-                      {isSavingBuilding ? <><FontAwesomeIcon icon={faSpinner} spin /> Saving...</> : <><FontAwesomeIcon icon={faCheck} /> Save building</>}
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <>
-                  {/* Redrawing Outline Alert if redrawing an existing building */}
-                  {isDrawingBuilding && redrawingBuildingId && (
-                    <div className="admin-map-edit-building-toolbar">
-                      <div className="admin-map-edit-toolbar-hint">
-                        <FontAwesomeIcon icon={faHand} style={{ marginRight: "6px", color: "var(--ew-brand-primary)" }} />
-                        <span>{newBuildingPoints.length === 0 ? "Click each corner of the new outline." : "Drag corners to reshape. Drag small dots to add corners."}</span>
-                      </div>
-                      {buildingEditBoundaryError && (
-                        <div className="admin-map-edit-toolbar-error">
-                          <FontAwesomeIcon icon={faTriangleExclamation} style={{ marginRight: "6px" }} />
-                          <span>{buildingEditBoundaryError}</span>
-                        </div>
-                      )}
-                      <div className="admin-map-edit-toolbar-actions">
-                        <button
-                          type="button"
-                          className="admin-map-edit-toolbar-btn"
-                          onClick={handleUndoBuildingEdit}
-                          disabled={buildingEditUndoStack.length === 0 || isSavingBuilding}
-                          title="Undo last change"
-                        >
-                          <FontAwesomeIcon icon={faRotateLeft} />
-                          <span>Undo</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="admin-map-edit-toolbar-btn"
-                          onClick={handleResetBuildingEdit}
-                          disabled={buildingEditOriginalPoints.length === 0 || isSavingBuilding}
-                          title="Reset to saved outline"
-                        >
-                          <FontAwesomeIcon icon={faArrowsRotate} />
-                          <span>Reset</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="admin-map-edit-toolbar-btn"
-                          onClick={handleRedrawBuildingEdit}
-                          disabled={newBuildingPoints.length === 0 || isSavingBuilding}
-                          title="Redraw from scratch"
-                        >
-                          <FontAwesomeIcon icon={faTrashCan} />
-                          <span>Redraw</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="admin-map-edit-toolbar-btn is-danger"
-                          onClick={handleCancelDrawingBuilding}
-                          disabled={isSavingBuilding}
-                          title="Cancel editing"
-                        >
-                          <FontAwesomeIcon icon={faXmark} />
-                          <span>Cancel</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="admin-map-edit-toolbar-btn is-primary"
-                          onClick={handleSaveBuildingOutline}
-                          disabled={newBuildingPoints.length < 3 || isSavingBuilding}
-                        >
-                          {isSavingBuilding ? (
-                            <>
-                              <FontAwesomeIcon icon={faSpinner} spin />
-                              <span>Saving...</span>
-                            </>
-                          ) : (
-                            <>
-                              <FontAwesomeIcon icon={faCheck} />
-                              <span>Save ({newBuildingPoints.length} pts)</span>
-                            </>
-                          )}
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* 4. 64px COMPACT BUILDING ROWS */}
-                  {centerBuildings.length === 0 ? (
-                    <div className="admin-bld-empty-state">
-                      <FontAwesomeIcon icon={faBuildingColumns} className="admin-bld-empty-icon" />
-                      <span>No buildings yet. Add a building, then add its rooms from the building details.</span>
-                      <button
-                        type="button"
-                        className="admin-guided-btn is-primary"
-                        style={{ marginTop: 8 }}
-                        onClick={() => startAddBuildingFlowForCenter(selectedCenter)}
-                      >
-                        <FontAwesomeIcon icon={faPlus} />
-                        <span>Add building</span>
-                      </button>
-                    </div>
-                  ) : (
-                    centerBuildings.map((b) => {
-                      const bProps = b.properties || {};
-                      const bId = bProps.id ?? b.id;
-                      const bName = bProps.name || "Building";
-                      const isBuildingMapped = Boolean(b.geometry?.coordinates?.[0]?.length >= 4 || bProps.is_mapped);
-                      const roomCount = bProps.room_count || 0;
-                      const bCap = bProps.capacity || 0;
-                      const bOcc = bProps.occupied || 0;
-                      const bAssigned = bProps.assigned ?? 0;
-                      const occPct = bCap > 0 ? Math.min(100, Math.round((bOcc / bCap) * 100)) : (bProps.occupancy_pct ?? bProps.occupancy_percentage ?? 0);
-                      const assignedPct = bCap > 0 ? Math.min(100, Math.round((bAssigned / bCap) * 100)) : 0;
-                      const isFullyAssigned = bCap > 0 && bAssigned >= bCap;
-                      const occStatus = bCap === 0 ? "Closed" : bOcc >= bCap ? "Full" : occPct >= 70 ? "Near Capacity" : "Available";
-                      const statusColor = bProps.fill_color || bProps.status_color || (bCap === 0 ? "#94a3b8" : bOcc >= bCap ? "#dc2626" : occPct >= 70 ? "#d97706" : "#16a34a");
-                      const isSelected = String(selectedBuildingId) === String(bId);
-
-                      // Muted subline: occupied & assigned vs capacity
-                      const subline =
-                        roomCount > 0
-                          ? `${bOcc} of ${bCap} here · ${bAssigned} assigned`
-                          : "No rooms linked yet";
-
-                      // Exception-only badge: Only show for Full, Near Capacity, or Closed
-                      const isException =
-                        occStatus === "Full" ||
-                        occStatus === "Near Capacity" ||
-                        occStatus === "Closed";
-
-                      // Linked rooms for manage count
-                      const linkedRooms = selectedCenterRooms.filter(
-                        (r) => String(r.building_id) === String(bId)
-                      );
-
-                      return (
-                        <div
-                          key={bId}
-                          className={`admin-bld-row ${isSelected ? "is-selected" : ""}`}
-                          onClick={() => handleSelectBuildingRow(b)}
-                          role="button"
-                          tabIndex={0}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter" || e.key === " ") {
-                              e.preventDefault();
-                              handleSelectBuildingRow(b);
-                            }
-                          }}
-                          aria-label={`${bName}, ${bOcc} of ${bCap} here, ${bAssigned} assigned, ${occStatus}`}
-                        >
-                          {/* Swatch */}
-                          <div
-                            className="admin-bld-swatch"
-                            style={{ backgroundColor: statusColor }}
-                            aria-hidden="true"
-                          />
-
-                          {/* Info */}
-                          <div className="admin-bld-info">
-                            <div className="admin-bld-name" title={bName}>
-                              {bName}
-                            </div>
-                            <div className="admin-bld-subline" title={subline}>
-                              {subline}
-                            </div>
-                          </div>
-
-                          {/* Right side stats & overflow */}
-                          <div
-                            className="admin-bld-right"
-                            onClick={(e) => e.stopPropagation()}
-                          >
-                            {!isBuildingMapped && (
-                              <span
-                                className="admin-bld-exception-badge"
-                                style={{
-                                  backgroundColor: "#fffbeb",
-                                  color: "#b45309",
-                                  border: "1px solid #fde68a",
-                                }}
-                              >
-                                Not mapped
-                              </span>
-                            )}
-
-                            <span className="admin-bld-pct">{occPct}%</span>
-
-                            {isFullyAssigned && (
-                              <span
-                                className="admin-bld-exception-badge"
-                                style={{
-                                  backgroundColor: "#f1f5f9",
-                                  color: "#475569",
-                                  border: "1px solid #cbd5e1",
-                                }}
-                              >
-                                Fully assigned
-                              </span>
-                            )}
-
-                            {/* Exception-only badge */}
-                            {isException && (
-                              <span
-                                className={`admin-bld-exception-badge ${occStatus.toLowerCase().replace(/\s+/g, "-")}`}
-                              >
-                                {occStatus}
-                              </span>
-                            )}
-
-                            {/* "..." Overflow Menu */}
-                            <div className="admin-bld-overflow-wrap">
-                              <button
-                                type="button"
-                                className="admin-bld-overflow-btn"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setActiveOverflowMenuId(activeOverflowMenuId === bId ? null : bId);
-                                }}
-                                aria-label={`Options for ${bName}`}
-                                aria-haspopup="true"
-                                aria-expanded={activeOverflowMenuId === bId}
-                              >
-                                <FontAwesomeIcon icon={faEllipsisVertical} />
-                              </button>
-
-                              {activeOverflowMenuId === bId && (
-                                <div className="admin-bld-dropdown-menu" role="menu">
-                                  <button
-                                    type="button"
-                                    role="menuitem"
-                                    className="admin-bld-menu-item"
-                                    onClick={() => {
-                                      setActiveOverflowMenuId(null);
-                                      handleStartEditBuilding(b);
-                                    }}
-                                  >
-                                    <FontAwesomeIcon icon={faPen} />
-                                    <span>Edit details & max rooms</span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    role="menuitem"
-                                    className="admin-bld-menu-item"
-                                    onClick={() => {
-                                      setActiveOverflowMenuId(null);
-                                      setManagingRoomsBuilding(b);
-                                      setManagingRoomIds(linkedRooms.map((r) => r.id));
-                                    }}
-                                  >
-                                    <FontAwesomeIcon icon={faLink} />
-                                    <span>Link / unlink rooms</span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    role="menuitem"
-                                    className="admin-bld-menu-item"
-                                    onClick={() => {
-                                      setActiveOverflowMenuId(null);
-                                      setSelectedBuildingDetail(b);
-                                      const bOrigPoints = polygonToPoints(b.geometry);
-                                      setBuildingEditOriginalPoints(bOrigPoints.length >= 3 ? bOrigPoints : []);
-                                      setBuildingEditUndoStack([]);
-                                      setBuildingEditBoundaryError(null);
-                                      setIsRedrawingBuildingFromScratch(bOrigPoints.length < 3);
-                                      setIsDrawingBuilding(true);
-                                      setRedrawingBuildingId(bId);
-                                      setNewBuildingPoints(bOrigPoints.length >= 3 ? bOrigPoints : []);
-                                    }}
-                                  >
-                                    <FontAwesomeIcon icon={faArrowsRotate} />
-                                    <span>{isBuildingMapped ? "Redraw outline" : "Map building"}</span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    role="menuitem"
-                                    className="admin-bld-menu-item is-danger"
-                                    onClick={() => {
-                                      setActiveOverflowMenuId(null);
-                                      setDeletingBuilding(b);
-                                    }}
-                                  >
-                                    <FontAwesomeIcon icon={faTrashCan} />
-                                    <span>Delete building</span>
-                                  </button>
-                                </div>
-                              )}
-                            </div>
-                          </div>
-
-                          {/* 4px Bottom Bar */}
-                          <div className="admin-bld-bottom-bar-track" style={{ position: "relative" }}>
-                            {assignedPct > 0 && (
-                              <div
-                                style={{
-                                  position: "absolute",
-                                  top: 0,
-                                  left: 0,
-                                  height: "100%",
-                                  width: `${Math.min(100, assignedPct)}%`,
-                                  backgroundColor: "#94a3b8",
-                                  opacity: 0.45,
-                                }}
-                              />
-                            )}
-                            <div
-                              className="admin-bld-bottom-bar-fill"
-                              style={{
-                                position: "relative",
-                                zIndex: 2,
-                                width: `${Math.min(100, occPct)}%`,
-                                backgroundColor: statusColor,
-                              }}
-                            />
-                          </div>
-                        </div>
-                      );
-                    })
-                  )}
-                </>
-              )}
-            </>
-          ) : (
-            /* ========================================================
-               ROOM POINTS TAB
-               ======================================================== */
-            <>
+          <>
               {nextUnmappedRoom ? (
                 <button
                   type="button"
@@ -4031,23 +2545,9 @@ export default function AdminMap() {
                   );
                 })}
               </div>
-            </>
-          )}
+          </>
         </div>
 
-        {/* FIXED FOOTER (Add Building button) */}
-        {!selectedBuildingDetail && mapRoomsTab === "buildings" && !addBuildingStep && !redrawingBuildingId && (
-          <footer className="admin-map-rooms-panel-footer">
-            <button
-              type="button"
-              className="admin-bld-add-btn"
-              onClick={() => startAddBuildingFlowForCenter(selectedCenter)}
-            >
-              <FontAwesomeIcon icon={faPlus} />
-              <span>{centerBuildings.length > 0 ? "Add another building" : "Add building"}</span>
-            </button>
-          </footer>
-        )}
       </div>
     );
   }
@@ -4215,19 +2715,6 @@ export default function AdminMap() {
     const capacity = Number(props.capacity || 0);
     const occupied = Number(props.occupied || 0);
     const assigned = Number(props.assigned ?? props.total_assigned ?? 0);
-    const buildingCount = centerBuildings.length;
-    const mappedBuildingsInCenter = centerBuildings.filter((b) =>
-      Boolean(
-        (b.geometry &&
-          Array.isArray(b.geometry.coordinates) &&
-          b.geometry.coordinates.length > 0) ||
-          b.properties?.is_mapped
-      )
-    ).length;
-    const unmappedBuildingsInCenter = Math.max(
-      0,
-      buildingCount - mappedBuildingsInCenter
-    );
     const barangays = props.barangays || props.barangay_breakdown || [];
     const barangayText =
       barangays.length > 0
@@ -4384,75 +2871,26 @@ export default function AdminMap() {
           className="admin-map-detail-body"
           onScroll={(e) => setCenterPanelScrolled(e.currentTarget.scrollTop > 4)}
         >
-          {/* Buildings section for campus centers */}
           {!isVenueOrHouse && (
             <section
               className="admin-map-detail-section"
               aria-label="Center buildings"
             >
               <div className="admin-map-detail-section-header">
-                <div style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
-                  <h4 className="admin-map-detail-section-title">
-                    Buildings ({buildingCount})
-                  </h4>
-                  {buildingCount > 0 && unmappedBuildingsInCenter > 0 && (
-                    <StatusPill
-                      variant="unmapped"
-                      label={`${unmappedBuildingsInCenter} not mapped`}
-                    />
-                  )}
-                  {buildingCount > 0 && unmappedBuildingsInCenter === 0 && (
-                    <StatusPill variant="available" label="All mapped" />
-                  )}
-                </div>
+                <h4 className="admin-map-detail-section-title">Buildings</h4>
                 <span className="admin-map-detail-section-hint">
-                  Tap a building to view rooms
+                  {centerBuildings.length} {centerBuildings.length === 1 ? "building" : "buildings"}
                 </span>
               </div>
-
-              {buildingCount > 0 && unmappedBuildingsInCenter > 0 && (
-                <div
-                  role="status"
-                  style={{
-                    marginBottom: "10px",
-                    padding: "8px 10px",
-                    borderRadius: "8px",
-                    backgroundColor: "#fffbeb",
-                    border: "1px solid #fde68a",
-                    color: "#b45309",
-                    fontSize: "12px",
-                    fontWeight: 500,
-                    display: "flex",
-                    alignItems: "flex-start",
-                    gap: "7px",
-                    lineHeight: 1.4,
-                  }}
-                >
-                  <AlertTriangle
-                    size={14}
-                    strokeWidth={2.2}
-                    style={{ flexShrink: 0, marginTop: "2px" }}
-                    aria-hidden="true"
-                  />
-                  <span>
-                    <strong>
-                      {unmappedBuildingsInCenter} of {buildingCount}{" "}
-                      {buildingCount === 1 ? "building is" : "buildings are"} not mapped yet.
-                    </strong>{" "}
-                    Click <strong>Map building</strong> on an unmapped building below to draw its footprint on the map.
-                  </span>
-                </div>
-              )}
-
-              {buildingsLoading && buildingCount === 0 ? (
+              {buildingsLoading ? (
                 <div
                   className="admin-map-detail-buildings-list"
                   aria-busy="true"
                   aria-label="Loading buildings"
                 >
-                  {[0, 1].map((idx) => (
+                  {[0, 1].map((index) => (
                     <div
-                      key={idx}
+                      key={index}
                       className="admin-map-skeleton-card"
                       aria-hidden="true"
                     >
@@ -4465,127 +2903,70 @@ export default function AdminMap() {
                     </div>
                   ))}
                 </div>
-              ) : buildingCount === 0 ? (
+              ) : centerBuildings.length === 0 ? (
                 <div className="admin-map-detail-empty-dashed">
                   <p className="admin-map-detail-empty-text">
-                    No buildings yet.{" "}
-                    {mapped
-                      ? "Draw one to link its rooms."
-                      : "Place this center on the map to draw buildings."}
+                    No buildings have been added to this center yet.
                   </p>
-                  {mapped && (
-                    <button
-                      type="button"
-                      className="admin-map-btn-secondary-outline"
-                      onClick={() => {
-                        handleCloseCenterModal();
-                        startAddBuildingFlowForCenter(selectedCenter);
-                      }}
-                    >
-                      <Plus size={13} strokeWidth={2.25} aria-hidden="true" />
-                      <span>Add building</span>
-                    </button>
-                  )}
                 </div>
               ) : (
                 <div className="admin-map-detail-buildings-list" role="list">
-                  {centerBuildings.map((b) => {
-                    const bProps = b.properties || {};
-                    const bId = bProps.id ?? b.id;
-                    const bName = bProps.name || "Building";
-                    const bRoomCount =
-                      bProps.room_count ??
-                      selectedCenterRooms.filter(
-                        (r) => String(r.building_id) === String(bId)
-                      ).length;
-                    const bCap = Number(bProps.capacity || 0);
-                    const bOcc = Number(bProps.occupied || 0);
-                    const bAssigned = Number(bProps.assigned ?? 0);
-                    const bPct =
-                      bCap > 0
-                        ? Math.min(100, Math.round((bOcc / bCap) * 100))
+                  {centerBuildings.map((building) => {
+                    const buildingProps = building.properties || {};
+                    const buildingId = buildingProps.id ?? building.id;
+                    const buildingName = buildingProps.name || "Building";
+                    const roomCount = Number(
+                      buildingProps.room_count ??
+                        selectedCenterRooms.filter(
+                          (room) =>
+                            String(room.building_id) === String(buildingId)
+                        ).length
+                    );
+                    const capacity = Number(buildingProps.capacity || 0);
+                    const occupied = Number(buildingProps.occupied || 0);
+                    const assigned = Number(buildingProps.assigned ?? 0);
+                    const occupancyPercent =
+                      capacity > 0
+                        ? Math.min(100, Math.round((occupied / capacity) * 100))
                         : 0;
-
+                    const isBuildingMapped = Boolean(
+                      building.geometry?.coordinates?.length ||
+                        buildingProps.is_mapped
+                    );
                     let statusVariant = "available";
                     let statusLabel = "Available";
 
-                    if (bCap === 0) {
+                    if (!isBuildingMapped) {
+                      statusVariant = "unmapped";
+                      statusLabel = "Not mapped";
+                    } else if (capacity === 0) {
                       statusVariant = "neutral";
                       statusLabel = "No data";
-                    } else if (bOcc >= bCap) {
+                    } else if (occupied >= capacity) {
                       statusVariant = "full";
                       statusLabel = "Full";
-                    } else if (bAssigned >= bCap) {
+                    } else if (assigned >= capacity) {
                       statusVariant = "fully-assigned";
                       statusLabel = "Fully assigned";
-                    } else if (bPct >= 80) {
+                    } else if (occupancyPercent >= 80) {
                       statusVariant = "almost-full";
                       statusLabel = "Almost full";
                     }
 
-                    const bMapped = Boolean(
-                      (b.geometry &&
-                        b.geometry.coordinates &&
-                        b.geometry.coordinates.length > 0) ||
-                        bProps.is_mapped
-                    );
-
-                    if (!bMapped) {
-                      statusVariant = "unmapped";
-                      statusLabel = "Not mapped";
-                    }
-
                     const isSelectedBuilding =
                       selectedBuildingId != null &&
-                      String(selectedBuildingId) === String(bId);
-
-                    const handleOpenBuilding = () => {
-                      setSelectedBuildingId(bId);
-                      const centroid = getPolygonCentroid(b.geometry);
-                      if (centroid) {
-                        setMapFocusLocation({
-                          ...centroid,
-                          zoom: 18,
-                          noPin: true,
-                          requestedAt: Date.now(),
-                        });
-                      }
-                      setBuildingModalOpen(true);
-                    };
-
-                    const handleBuildingPolygonAction = () => {
-                      setSelectedBuildingDetail(b);
-                      setBuildingEditBoundaryError(null);
-                      if (bMapped) {
-                        const points = polygonToPoints(b.geometry);
-                        setBuildingEditOriginalPoints(points);
-                        setBuildingEditUndoStack([]);
-                        setIsRedrawingBuildingFromScratch(points.length < 3);
-                        setNewBuildingPoints(points.length >= 3 ? points : []);
-                        setRedrawingBuildingId(bId);
-                        setIsDrawingBuilding(true);
-                        handleCloseCenterModal();
-                      } else {
-                        setNewBuildingPoints([]);
-                        setBuildingEditOriginalPoints([]);
-                        setBuildingEditUndoStack([]);
-                        setIsRedrawingBuildingFromScratch(true);
-                        setRedrawingBuildingId(bId);
-                        setIsDrawingBuilding(true);
-                        handleCloseCenterModal();
-                      }
-                    };
+                      String(selectedBuildingId) === String(buildingId);
 
                     return (
                       <article
-                        key={bId}
+                        key={buildingId}
                         role="listitem"
                         className={`admin-map-building-card ${isSelectedBuilding ? "is-selected" : ""}`}
                       >
                         <button
                           type="button"
                           className="admin-map-building-card__select"
-                          onClick={handleOpenBuilding}
+                          onClick={() => handleBuildingClick(building)}
                           aria-pressed={isSelectedBuilding}
                         >
                           <div className="admin-map-building-card__main">
@@ -4593,23 +2974,22 @@ export default function AdminMap() {
                               className="admin-map-building-card__icon"
                               aria-hidden="true"
                             >
-                              <Building size={18} strokeWidth={2} />
+                              <Building2 size={18} strokeWidth={2} />
                             </div>
-
                             <div className="admin-map-building-card__info">
                               <span className="admin-map-building-card__name">
-                                {bName}
+                                {buildingName}
                               </span>
                               <span className="admin-map-building-card__sub">
-                                {bOcc} of {bCap} here · {bAssigned} assigned
+                                {roomCount > 0
+                                  ? `${occupied} of ${capacity} here · ${assigned} assigned`
+                                  : "No rooms linked yet"}
                               </span>
                             </div>
-
                             <div className="admin-map-building-card__right">
                               <span className="admin-map-building-card__rooms">
                                 <span>
-                                  {bRoomCount}{" "}
-                                  {bRoomCount === 1 ? "room" : "rooms"}
+                                  {roomCount} {roomCount === 1 ? "room" : "rooms"}
                                 </span>
                                 <ChevronRight
                                   size={14}
@@ -4623,46 +3003,42 @@ export default function AdminMap() {
                               />
                             </div>
                           </div>
-
                           <div className="admin-map-building-card__bar-row">
                             <ProgressBar
-                              value={bOcc}
-                              max={bCap}
+                              value={occupied}
+                              max={capacity}
                               size={8}
-                              ariaLabel={`${bName} occupancy: ${bPct}%`}
+                              ariaLabel={`${buildingName} occupancy: ${occupancyPercent}%`}
                             />
                             <span className="admin-map-building-card__pct">
-                              {bPct}%
+                              {occupancyPercent}%
                             </span>
                           </div>
                         </button>
-
                         <div className="admin-map-building-card__footer">
                           <button
                             type="button"
                             className="admin-map-btn-secondary-outline"
-                            onClick={handleBuildingPolygonAction}
-                            title={
-                              bMapped
-                                ? `Edit ${bName} polygon`
-                                : `Map ${bName} polygon`
-                            }
+                            onClick={() => {
+                              const centerId =
+                                buildingProps.evacuation_center_id ?? selectedCenterId;
+                              if (buildingId == null || centerId == null) return;
+                              const mode = isBuildingMapped
+                                ? "remap"
+                                : "place_building";
+                              navigate(
+                                `${basePath}/map?center=${encodeURIComponent(centerId)}&building=${encodeURIComponent(buildingId)}&mode=${mode}`
+                              );
+                            }}
+                            aria-label={`${isBuildingMapped ? "Edit map for" : "Map"} ${buildingName}`}
                           >
-                            {bMapped ? (
-                              <Pencil
-                                size={13}
-                                strokeWidth={2}
-                                aria-hidden="true"
-                              />
+                            {isBuildingMapped ? (
+                              <Pencil size={13} strokeWidth={2} aria-hidden="true" />
                             ) : (
-                              <MapPin
-                                size={13}
-                                strokeWidth={2}
-                                aria-hidden="true"
-                              />
+                              <MapPin size={13} strokeWidth={2} aria-hidden="true" />
                             )}
                             <span>
-                              {bMapped ? "Edit polygon" : "Map building"}
+                              {isBuildingMapped ? "Edit map" : "Map building"}
                             </span>
                           </button>
                         </div>
@@ -4671,6 +3047,13 @@ export default function AdminMap() {
                   })}
                 </div>
               )}
+              <Link
+                to={basePath + "/evacuation-centers/" + encodeURIComponent(centerId) + "?tab=structure"}
+                className="admin-map-btn-secondary-outline"
+              >
+                <ExternalLink size={13} strokeWidth={2} aria-hidden="true" />
+                <span>Manage buildings</span>
+              </Link>
             </section>
           )}
 
@@ -5079,9 +3462,7 @@ export default function AdminMap() {
                 onBasemapBuildingClick={handleBasemapBuildingClick}
                 onDoubleTapFinish={handleDoubleTapFinish}
                 onCloseShape={() => {
-                  if (isDrawingBuilding && addBuildingStep === "draw") {
-                    handleDoubleTapFinish();
-                  } else if (isDrawingBuilding && redrawingBuildingId && isRedrawingBuildingFromScratch && newBuildingPoints.length >= 3) {
+                  if (isDrawingBuilding && redrawingBuildingId && isRedrawingBuildingFromScratch && newBuildingPoints.length >= 3) {
                     const centerPts = selectedCenter?.geometry ? polygonToPoints(selectedCenter.geometry) : [];
                     if (centerPts.length >= 3 && !isBuildingInsideCenter(newBuildingPoints, centerPts, true)) {
                       showPlacementToast("Building must stay inside the evacuation center boundary.");
@@ -5474,186 +3855,6 @@ export default function AdminMap() {
           {/* Phase 2: Center Details Modal over the map */}
           {renderCenterDetailsModal()}
 
-          {/* Rename Building Modal */}
-          {renamingBuilding && (
-            <div className="admin-map-modal-backdrop">
-              <div className="admin-map-modal-dialog">
-                <div className="admin-map-modal-title">Rename Building</div>
-                <div className="admin-map-modal-body">
-                  <input
-                    type="text"
-                    className="admin-map-modal-input"
-                    value={renameValue}
-                    onChange={(e) => setRenameValue(e.target.value)}
-                    placeholder="Enter building name"
-                    autoFocus
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") handleSaveRename();
-                      if (e.key === "Escape") setRenamingBuilding(null);
-                    }}
-                  />
-                </div>
-                <div className="admin-map-modal-actions">
-                  <button
-                    type="button"
-                    className="admin-map-modal-btn is-secondary"
-                    onClick={() => setRenamingBuilding(null)}
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    className="admin-map-modal-btn is-primary"
-                    onClick={handleSaveRename}
-                    disabled={!renameValue.trim()}
-                  >
-                    Save
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* Delete Building Confirmation Modal */}
-          {deletingBuilding && (
-            <div className="admin-map-modal-backdrop">
-              <div className="admin-map-modal-dialog">
-                <div className="admin-map-modal-title">Delete Building</div>
-                <div className="admin-map-modal-body">
-                  Are you sure you want to delete <strong>"{deletingBuilding.properties?.name || "this building"}"</strong>?
-                  <p style={{ marginTop: "8px", fontSize: "13px", color: "#64748b" }}>
-                    Any linked rooms will become unassigned, but their coordinates and family assignments will remain untouched.
-                  </p>
-                </div>
-                <div className="admin-map-modal-actions">
-                  <button
-                    type="button"
-                    className="admin-map-modal-btn is-secondary"
-                    onClick={() => setDeletingBuilding(null)}
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    className="admin-map-modal-btn is-danger"
-                    onClick={handleConfirmDeleteBuilding}
-                  >
-                    Delete Building
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* Manage / Link Rooms Modal */}
-          {managingRoomsBuilding && (
-            <div className="admin-map-modal-backdrop">
-              <div className="admin-map-modal-dialog is-wide">
-                <div className="admin-map-modal-title">
-                  Link / Unlink Rooms · {managingRoomsBuilding.properties?.name || "Building"}
-                </div>
-                <div className="admin-map-modal-body">
-                  <p style={{ marginBottom: "8px", fontSize: "13px" }}>
-                    Select rooms located in this building ({managingRoomIds.length} linked):
-                  </p>
-                  <div className="admin-map-link-rooms-checklist">
-                    {selectedCenterRooms
-                      .filter((r) => r.is_active !== false)
-                      .sort(naturalCompare)
-                      .map((r) => {
-                        const checked = managingRoomIds.includes(r.id);
-                        const isOtherBld = r.building_id && String(r.building_id) !== String(managingRoomsBuilding.properties?.id ?? managingRoomsBuilding.id);
-                        return (
-                          <label key={r.id} className="admin-map-add-room-checkbox-label">
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onChange={(e) => {
-                                if (e.target.checked) {
-                                  setManagingRoomIds((prev) => [...prev, r.id]);
-                                } else {
-                                  setManagingRoomIds((prev) => prev.filter((id) => id !== r.id));
-                                }
-                              }}
-                            />
-                            <span>Room {r.room_number}{isOtherBld ? " (reassign)" : ""}</span>
-                          </label>
-                        );
-                      })}
-                  </div>
-                </div>
-                <div className="admin-map-modal-actions">
-                  <button
-                    type="button"
-                    className="admin-map-modal-btn is-secondary"
-                    onClick={() => setManagingRoomsBuilding(null)}
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    className="admin-map-modal-btn is-primary"
-                    onClick={handleSaveManageRooms}
-                  >
-                    Save Changes
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
-          <AddBuildingModal
-            open={mapAddBuildingModalOpen}
-            buildingForm={mapAddBuildingForm}
-            onChange={setMapAddBuildingForm}
-            saving={false}
-            onSubmit={handleBeginBuildingOutline}
-            onClose={() => setMapAddBuildingModalOpen(false)}
-          />
-          {/* Edit Building Details & Max Rooms Modal */}
-          {editBuildingModalOpen && (
-            <BuildingFormModal
-              open={editBuildingModalOpen}
-              mode="edit"
-              buildingForm={editingBuildingForm}
-              onChange={setEditingBuildingForm}
-              activeRoomCount={
-                editingBuilding
-                  ? selectedCenterRooms.filter(
-                      (r) =>
-                        String(r.building_id) ===
-                          String(editingBuilding.properties?.id ?? editingBuilding.id) &&
-                        r.is_active !== false
-                    ).length
-                  : 0
-              }
-              saving={savingBuildingModal}
-              onSubmit={handleSaveEditBuilding}
-              onClose={() => {
-                setEditBuildingModalOpen(false);
-                setEditingBuilding(null);
-              }}
-            />
-          )}
-
-          {/* Add / Edit Room Modal for Buildings */}
-          {isAdminRoomModalOpen && (
-            <CenterRoomModal
-              mode={roomModalMode}
-              selectedCenter={selectedCenter}
-              selectedRoom={selectedRoomToEdit}
-              roomForm={adminRoomForm}
-              onChange={setAdminRoomForm}
-              saving={savingAdminRoom}
-              onSubmit={handleSaveAdminRoom}
-              onClose={() => {
-                setIsAdminRoomModalOpen(false);
-                setSelectedRoomToEdit(null);
-              }}
-              buildings={centerBuildings}
-              defaultBuildingId={adminRoomForm.building_id}
-            />
-          )}
-
           {/* Standalone Room Details Modal (Desktop Centered & Mobile Bottom Sheet) */}
           <RoomDetailsModal
             isOpen={roomModalOpen}
@@ -5663,14 +3864,12 @@ export default function AdminMap() {
             basePath={basePath}
             onClose={handleCloseRoomModal}
           />
-          {/* Standalone Building Details Modal (Staff mode: shows assigned families, contact, special needs) */}
           <BuildingDetailsModal
             isOpen={buildingModalOpen}
             buildingId={selectedBuildingId}
             isStaff={true}
             onClose={handleCloseBuildingModal}
           />
-
           {/* Bottom-right floating action buttons */}
           {!isMapping && !(isDrawingBuilding && redrawingBuildingId) && (
             <div

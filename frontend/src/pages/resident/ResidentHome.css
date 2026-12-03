@@ -4545,6 +4545,12 @@
   background: #1d4ed8;
 }
 
+.route-preview-start-btn:disabled {
+  opacity: 0.58;
+  cursor: not-allowed;
+  box-shadow: none;
+}
+
 .route-capacity-facts {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -4979,6 +4985,92 @@
 .nav-arrival-icon {
   font-size: 16px;
   color: #22c55e;
+}
+
+.arrival-checkin-overlay {
+  z-index: 2200;
+}
+
+.arrival-checkin-eyebrow {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--brand);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.arrival-checkin-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.arrival-checkin-body .mc-hint {
+  margin-bottom: 0;
+}
+
+.arrival-checkin-members {
+  display: grid;
+  gap: 8px;
+}
+
+.arrival-checkin-member {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  cursor: pointer;
+}
+
+.arrival-checkin-member.is-selected {
+  border-color: var(--brand);
+  background: var(--brand-soft, var(--surface));
+}
+
+.arrival-checkin-member input {
+  width: 20px;
+  height: 20px;
+  flex: 0 0 20px;
+  accent-color: var(--brand);
+}
+
+.arrival-checkin-member-info {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  color: var(--ink);
+  font-size: 14px;
+}
+
+.arrival-checkin-member-info strong {
+  overflow-wrap: anywhere;
+}
+
+.arrival-checkin-member-info > span {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.arrival-checkin-error {
+  padding: 10px 12px;
+  border: 1px solid var(--danger-border, var(--border));
+  border-radius: 10px;
+  background: var(--danger-soft, var(--surface));
+  color: var(--danger, var(--ink));
+  font-size: 13px;
+}
+
+.arrival-checkin-actions {
+  justify-content: flex-end;
+  margin-top: 0;
+  padding: 12px 20px;
+  border-top: 1px solid var(--border);
 }
 
 @keyframes navToastSlide {

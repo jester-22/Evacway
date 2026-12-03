@@ -2424,6 +2424,65 @@ def get_my_evacuation_center():
     if room_payload is not None and room is not None and room.building is not None:
         room_payload['building_floors'] = room.building.floors
 
+    family = db.session.get(Family, resident.family_id) if resident.family_id else None
+    family_members = []
+    if center:
+        roster_members = (
+            Resident.query.filter_by(family_id=family.id).order_by(
+                Resident.is_head_of_family.desc(), Resident.id.asc()
+            ).all()
+            if family
+            else [resident]
+        )
+        active_members = [
+            member for member in roster_members
+            if is_resident_in_active_roster_year(member)[0]
+        ]
+        active_member_ids = [member.id for member in active_members]
+        member_assignments = (
+            EvacuationAssignment.query.filter(
+                EvacuationAssignment.resident_id.in_(active_member_ids)
+            ).all()
+            if active_member_ids
+            else []
+        )
+        assigned_room_ids = {a.room_id for a in member_assignments if a.room_id}
+        room_center_by_id = {
+            assigned_room.id: assigned_room.evacuation_center_id
+            for assigned_room in EvacuationCenterRoom.query.filter(
+                EvacuationCenterRoom.id.in_(assigned_room_ids)
+            ).all()
+        } if assigned_room_ids else {}
+        assignments_by_resident = {}
+        for member_assignment in member_assignments:
+            assignments_by_resident.setdefault(member_assignment.resident_id, []).append(
+                member_assignment
+            )
+
+        for member in active_members:
+            member_center_assignments = [
+                member_assignment
+                for member_assignment in assignments_by_resident.get(member.id, [])
+                if room_center_by_id.get(
+                    member_assignment.room_id,
+                    member_assignment.evacuation_center_id,
+                ) == center.id
+            ]
+            if not member_center_assignments:
+                continue
+            family_members.append({
+                'id': member.id,
+                'name': member.get_full_name(),
+                'relationship': (
+                    member.relationship_to_head
+                    or ('Head' if member.is_head_of_family else 'Family member')
+                ),
+                'is_checked_in': all(
+                    member_assignment.checked_in_at is not None
+                    for member_assignment in member_center_assignments
+                ),
+            })
+
     center_is_mapped = True
     try:
         geom_row = db.session.query(EvacuationCenter.geom).filter_by(id=center.id).first()
@@ -2438,7 +2497,11 @@ def get_my_evacuation_center():
 
     return jsonify({
         'assigned': True,
+        'resident_id': resident.id,
+        'family_id': family.id if family else None,
+        'family_members': family_members,
         'center_name': center.name,
+        'center_id': center.id,
         'center_is_mapped': center_is_mapped,
         'building_is_mapped': building_is_mapped,
         'room': room_payload,

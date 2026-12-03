@@ -11,6 +11,7 @@ from services.pathfinding import (
     calculate_route_with_edge_snapping,
     choose_safe_route,
     describe_fallback_reason,
+    _route_to_entrance_from_existing_path,
     select_closest_alternative_center,
     select_route_candidates,
     snap_point_to_road,
@@ -126,6 +127,45 @@ class RouteCandidateSelectionTests(unittest.TestCase):
         self.assertEqual(
             describe_fallback_reason(reachable, {"total_people_spaces": 50}),
             "full",
+        )
+
+    def test_route_can_leave_existing_safe_path_for_nearby_entrance(self):
+        route = {
+            "road_coordinates": [[10.0, 124.0], [10.001, 124.0], [10.002, 124.0]],
+            "start_offset_meters": 4.0,
+            "road_distance_meters": 222.4,
+            "total_distance_meters": 226.4,
+            "total_distance_km": 0.23,
+            "start_leg": [[9.9999, 124.0], [10.0, 124.0]],
+            "final_leg": [[10.002, 124.0], [10.002, 124.0001]],
+            "start_snapped_location": [10.0, 124.0],
+            "target_snapped_location": [10.002, 124.0],
+        }
+
+        shortened = _route_to_entrance_from_existing_path(
+            route, 10.0015, 124.00005
+        )
+
+        self.assertIsNotNone(shortened)
+        self.assertEqual(
+            shortened["road_coordinates"],
+            [[10.0, 124.0], [10.001, 124.0], [10.0015, 124.0]],
+        )
+        self.assertEqual(shortened["final_leg"][1], [10.0015, 124.00005])
+        self.assertLess(shortened["total_distance_meters"], route["total_distance_meters"])
+        self.assertAlmostEqual(
+            shortened["total_distance_meters"],
+            shortened["start_offset_meters"]
+            + shortened["road_distance_meters"]
+            + shortened["target_offset_meters"],
+            places=1,
+        )
+
+    def test_route_does_not_connect_to_entrance_beyond_fifty_meters(self):
+        route = {"road_coordinates": [[10.0, 124.0], [10.001, 124.0]]}
+
+        self.assertIsNone(
+            _route_to_entrance_from_existing_path(route, 10.0005, 124.001)
         )
 
     def test_snap_point_to_road_does_not_overshoot_entrance_to_nearby_vertex(self):

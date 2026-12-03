@@ -1,5 +1,5 @@
 import unittest
-from datetime import date
+from datetime import date, datetime
 from unittest.mock import patch
 
 from flask import Flask
@@ -30,7 +30,7 @@ from models import (
 )
 from routes.auth import _login_rate_buckets, auth_bp
 from routes.families import families_bp
-from routes.evacuation_centers import centers_bp
+from routes.evacuation_centers import centers_bp, _run_checkin_side_effects_best_effort
 from routes.resident_registrations import _registration_rate_limits, registrations_bp
 from routes.residents import residents_bp
 from routes.users import users_bp
@@ -789,6 +789,44 @@ class ResidentRegistrationApiTests(unittest.TestCase):
             json={'resident_id': resident.id + 100, 'center_id': 1},
         )
         self.assertEqual(forged_target.status_code, 403)
+
+        valid_family = self.client.post(
+            '/api/evacuation-centers/check-in/auto',
+            headers=headers,
+            json={
+                'resident_id': resident.id,
+                'family_id': resident.family_id,
+                'resident_ids': [resident.id],
+                'center_id': 999999,
+            },
+        )
+        self.assertEqual(valid_family.status_code, 404, valid_family.get_json())
+
+    def test_failed_operation_history_sync_does_not_abort_arrival_transaction(self):
+        marker = SystemLog(
+            action='Resident arrival check-in should persist',
+            timestamp=datetime.now(),
+        )
+        db.session.add(marker)
+        db.session.commit()
+
+        def fail_sync_after_database_error():
+            try:
+                db.session.execute(text('SELECT * FROM missing_operation_history_table'))
+            except Exception:
+                return False
+            return True
+
+        synced = _run_checkin_side_effects_best_effort(
+            fail_sync_after_database_error,
+            'Could not save evacuation operation check-in history',
+        )
+        self.assertFalse(synced)
+
+        self.assertEqual(
+            SystemLog.query.filter_by(action='Resident arrival check-in should persist').count(),
+            1,
+        )
 
     def test_both_login_endpoints_rate_limit_by_ip_and_email(self):
         resident = self._create_roster_resident()

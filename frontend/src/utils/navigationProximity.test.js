@@ -8,6 +8,10 @@ import {
   isAcceptableGpsAccuracy,
   getValidMovementHeading,
   hasArrivedAtEntrance,
+  hasArrivedAtEvacuationCenter,
+  getNextArrivalReadingCount,
+  MAX_CENTER_ARRIVAL_GPS_ACCURACY_METERS,
+  CENTER_ARRIVAL_CONFIRMATION_READINGS,
   findNearbyBlockedRoad,
 } from "./navigationProximity.js";
 
@@ -36,6 +40,16 @@ test("buildRoadLockedRouteLngLat keeps coordinates strictly on road geometry wit
   assert.equal(coords.length, 3);
   assert.deepEqual(coords[0], [124.980, 10.391]);
   assert.deepEqual(coords[2], [124.980, 10.392]);
+});
+
+test("buildRoadLockedRouteLngLat connects an entrance up to 50m from the road", () => {
+  const coords = buildRoadLockedRouteLngLat(
+    [[10.391, 124.98]],
+    [10.39135, 124.98]
+  );
+
+  assert.equal(coords.length, 2);
+  assert.deepEqual(coords[1], [124.98, 10.39135]);
 });
 
 test("snapAndTrimRoutePolyline trims behind user and locks blue line to road centerline when within 20m", () => {
@@ -103,6 +117,12 @@ test("isAcceptableGpsAccuracy filters out readings with accuracy > 25m", () => {
   assert.equal(isAcceptableGpsAccuracy(65), false);
 });
 
+test("center-polygon arrival accepts DevTools GPS accuracy up to 200m", () => {
+  assert.equal(isAcceptableGpsAccuracy(150, MAX_CENTER_ARRIVAL_GPS_ACCURACY_METERS), true);
+  assert.equal(isAcceptableGpsAccuracy(200, MAX_CENTER_ARRIVAL_GPS_ACCURACY_METERS), true);
+  assert.equal(isAcceptableGpsAccuracy(200.1, MAX_CENTER_ARRIVAL_GPS_ACCURACY_METERS), false);
+});
+
 test("getValidMovementHeading returns heading only when speed > 1 m/s", () => {
   assert.equal(getValidMovementHeading({ heading: 90, speed: 0.4 }), null);
   assert.equal(getValidMovementHeading({ heading: 90, speed: 1.5 }), 90);
@@ -140,6 +160,75 @@ test("hasArrivedAtEntrance does not mark arrived when 25-30m away down the stree
     }),
     true
   );
+});
+
+test("hasArrivedAtEvacuationCenter accepts the center boundary or any entrance within 40m", () => {
+  const centerGeometry = {
+    type: "Polygon",
+    coordinates: [[
+      [124.97995, 10.38995],
+      [124.98005, 10.38995],
+      [124.98005, 10.39005],
+      [124.97995, 10.39005],
+      [124.97995, 10.38995],
+    ]],
+  };
+
+  assert.equal(
+    hasArrivedAtEvacuationCenter({
+      userLocation: [10.39, 124.98],
+      centerGeometry,
+    }),
+    true
+  );
+
+  assert.equal(
+    hasArrivedAtEvacuationCenter({
+      userLocation: [10.3903, 124.98],
+      centerGeometry,
+      entrances: [{ latitude: 10.391, longitude: 124.98 }, { latitude: 10.3903, longitude: 124.9802 }],
+    }),
+    true
+  );
+
+  assert.equal(
+    hasArrivedAtEvacuationCenter({
+      userLocation: [10.39037, 124.98],
+      centerGeometry,
+      entrances: [{ latitude: 10.39, longitude: 124.98 }],
+    }),
+    false
+  );
+});
+
+test("SLSU's campus boundary recognizes the DevTools interior GPS fix", () => {
+  const slsuGeometry = {
+    type: "Polygon",
+    coordinates: [[
+      [124.97918147738733, 10.39457959621707],
+      [124.9809608753788, 10.394202817796383],
+      [124.980812592213, 10.390787482996998],
+      [124.98004646252264, 10.389924527725839],
+      [124.97908262194392, 10.390216231182507],
+      [124.97862541551586, 10.393194021723474],
+      [124.97918147738733, 10.39457959621707],
+    ]],
+  };
+
+  assert.equal(
+    hasArrivedAtEvacuationCenter({
+      userLocation: [10.39222, 124.97983],
+      centerGeometry: slsuGeometry,
+    }),
+    true
+  );
+});
+
+test("arrival confirms on the first inside-polygon GPS reading and resets outside", () => {
+  assert.equal(CENTER_ARRIVAL_CONFIRMATION_READINGS, 1);
+  assert.equal(getNextArrivalReadingCount(0, true), 1);
+  assert.equal(getNextArrivalReadingCount(0, false), 0);
+  assert.equal(getNextArrivalReadingCount(1, false), 0);
 });
 
 test("buildConnectedRouteLngLat deduplicates endpoints already touching the road", () => {

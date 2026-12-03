@@ -60,7 +60,7 @@ class ResidentProfileTests(unittest.TestCase):
                 "CREATE TABLE barangays (id INTEGER PRIMARY KEY, name VARCHAR(100), population INTEGER DEFAULT 0, geom BLOB)"
             ))
             conn.execute(text(
-                "CREATE TABLE evacuation_centers (id INTEGER PRIMARY KEY, name VARCHAR(150), center_type VARCHAR(50), owner_name VARCHAR(150))"
+                "CREATE TABLE evacuation_centers (id INTEGER PRIMARY KEY, name VARCHAR(150), center_type VARCHAR(50), owner_name VARCHAR(150), geom BLOB)"
             ))
             conn.execute(text(
                 "CREATE TABLE evacuation_center_rooms (id INTEGER PRIMARY KEY, evacuation_center_id INTEGER, building_id INTEGER, room_number VARCHAR(50), latitude FLOAT, longitude FLOAT)"
@@ -170,6 +170,53 @@ class ResidentProfileTests(unittest.TestCase):
         self.assertEqual(data["resident_record"]["family_code"], "FM-0001")
         self.assertEqual(data["resident_record"]["evacuation_center_name"], "PNHS")
         self.assertTrue(data["privacy"]["searchable"])
+
+    def test_my_center_returns_assigned_household_arrival_checklist(self):
+        already_present = Resident(
+            family_id=self.family.id,
+            first_name="Maria",
+            last_name="Dela Cruz",
+            date_of_birth=datetime.date(1995, 8, 20),
+            contact_number="09171112223",
+            relationship_to_head="Daughter",
+            is_head_of_family=False,
+        )
+        db.session.add(already_present)
+        db.session.flush()
+        db.session.add(EvacuationAssignment(
+            resident_id=already_present.id,
+            evacuation_center_id=10,
+            checked_in_at=datetime.datetime(2026, 12, 3, 8, 0),
+        ))
+        db.session.commit()
+
+        token = self._login_resident()
+        resp = self.client.get(
+            "/api/residents/my-center",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        self.assertEqual(resp.status_code, 200, resp.json)
+        data = resp.json
+        self.assertEqual(data["center_id"], 10)
+        self.assertEqual(data["resident_id"], self.resident.id)
+        self.assertEqual(data["family_id"], self.family.id)
+        self.assertEqual(
+            data["family_members"],
+            [
+                {
+                    "id": self.resident.id,
+                    "name": "Juan Santos Dela Cruz",
+                    "relationship": "Household Head",
+                    "is_checked_in": False,
+                },
+                {
+                    "id": already_present.id,
+                    "name": "Maria Dela Cruz",
+                    "relationship": "Daughter",
+                    "is_checked_in": True,
+                },
+            ],
+        )
 
     def test_update_profile_edits_only_resident_account_never_resident_roster(self):
         token = self._login_resident()

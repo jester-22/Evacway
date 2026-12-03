@@ -84,6 +84,83 @@ export const MAX_ACCEPTABLE_GPS_ACCURACY_METERS = 25;
 export const MIN_HEADING_SPEED_MPS = 1.0;
 export const ENTRANCE_ARRIVAL_RADIUS_METERS = 10;
 export const MAX_REMAINING_ROUTE_FOR_ARRIVAL_METERS = 12;
+export const CENTER_ENTRANCE_ARRIVAL_RADIUS_METERS = 40;
+export const MAX_CENTER_ARRIVAL_GPS_ACCURACY_METERS = 200;
+export const CENTER_ARRIVAL_CONFIRMATION_READINGS = 1;
+
+export function getNextArrivalReadingCount(currentCount, isInsideArrivalZone) {
+  const previousCount = Number.isFinite(Number(currentCount))
+    ? Math.max(0, Math.floor(Number(currentCount)))
+    : 0;
+  return isInsideArrivalZone ? previousCount + 1 : 0;
+}
+
+function pointInGeoRing(latLng, ring) {
+  if (!Array.isArray(ring) || ring.length < 3) return false;
+  const [lat, lng] = latLng;
+  let inside = false;
+
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const xi = Number(ring[i]?.[0]);
+    const yi = Number(ring[i]?.[1]);
+    const xj = Number(ring[j]?.[0]);
+    const yj = Number(ring[j]?.[1]);
+    if (![xi, yi, xj, yj].every(Number.isFinite)) continue;
+
+    if (projectPointToSegmentMeters(latLng, [yi, xi], [yj, xj]).distanceMeters <= 0.5) {
+      return true;
+    }
+
+    const crosses = yi > lat !== yj > lat && lng < ((xj - xi) * (lat - yi)) / (yj - yi || 1e-12) + xi;
+    if (crosses) inside = !inside;
+  }
+  return inside;
+}
+
+function pointInGeoPolygon(latLng, rings) {
+  if (!Array.isArray(rings) || !pointInGeoRing(latLng, rings[0])) return false;
+  return !rings.slice(1).some((hole) => pointInGeoRing(latLng, hole));
+}
+
+function pointInCenterGeometry(latLng, geometry) {
+  if (!geometry || !Array.isArray(geometry.coordinates)) return false;
+  if (geometry.type === "Polygon") return pointInGeoPolygon(latLng, geometry.coordinates);
+  if (geometry.type === "MultiPolygon") {
+    return geometry.coordinates.some((polygon) => pointInGeoPolygon(latLng, polygon));
+  }
+  return false;
+}
+
+/** Accepts arrival inside the center boundary or within 40m of any entrance. */
+export function hasArrivedAtEvacuationCenter({
+  userLocation,
+  centerGeometry,
+  entrances = [],
+  arrivalRadiusMeters = CENTER_ENTRANCE_ARRIVAL_RADIUS_METERS,
+}) {
+  if (!Array.isArray(userLocation) || userLocation.length < 2) return false;
+  const lat = Number(userLocation[0]);
+  const lng = Number(userLocation[1]);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return false;
+  const userLatLng = [lat, lng];
+
+  if (pointInCenterGeometry(userLatLng, centerGeometry)) return true;
+
+  return (Array.isArray(entrances) ? entrances : []).some((entrance) => {
+    if (!entrance || typeof entrance !== "object") return false;
+    const entranceLat = Number(
+      Array.isArray(entrance.coordinates) ? entrance.coordinates[1] : entrance.latitude ?? entrance.lat
+    );
+    const entranceLng = Number(
+      Array.isArray(entrance.coordinates) ? entrance.coordinates[0] : entrance.longitude ?? entrance.lng
+    );
+    return (
+      Number.isFinite(entranceLat) &&
+      Number.isFinite(entranceLng) &&
+      haversineMeters(userLatLng, [entranceLat, entranceLng]) <= arrivalRadiusMeters
+    );
+  });
+}
 
 /**
  * Checks whether the user has truly reached the destination entrance.
@@ -288,7 +365,7 @@ export function evaluateOffRouteDebounce({
 /**
  * Builds a GeoJSON [lng, lat] LineString strictly locked to the road network coordinates
  * without prepending raw off-road GPS coordinates. When `entranceLatLng` ([lat, lng]) is
- * provided within 25m of the road-snapped endpoint, appends the short perpendicular step
+ * provided within 50m of the road-snapped endpoint, appends the short perpendicular step
  * directly into the entrance pin so the line leads right to the gate without overshooting.
  */
 export function buildRoadLockedRouteLngLat(routePoints, entranceLatLng = null) {
@@ -313,7 +390,7 @@ export function buildRoadLockedRouteLngLat(routePoints, entranceLatLng = null) {
       } else {
         const lastLngLat = coords[coords.length - 1];
         const distToEntrance = haversineMeters([lastLngLat[1], lastLngLat[0]], [eLat, eLng]);
-        if (distToEntrance <= 25) {
+        if (distToEntrance <= 50) {
           appendIfDistinct(coords, [eLng, eLat]);
         }
       }

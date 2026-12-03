@@ -29,6 +29,7 @@ CLOSED_ROAD_PENALTY = 1000000
 HAZARD_ZONE_HIGH_RISK_PENALTY = 15.0
 HAZARD_ZONE_DEFAULT_PENALTY = 8.0
 MAX_ENTRANCE_SNAP_DISTANCE_METERS = 25.0
+MAX_ENTRANCE_ROUTING_SNAP_DISTANCE_METERS = 50.0
 TRAPPED_ON_CLOSED_ROAD_DISTANCE_METERS = 25.0
 TRAPPED_MIN_OPEN_ESCAPE_DISTANCE_METERS = 18.0
 TRAPPED_ISOLATED_ROAD_SNAP_METERS = 35.0
@@ -715,6 +716,94 @@ def calculate_route_with_edge_snapping(
     }
 
 
+def _route_to_entrance_from_existing_path(
+    route, entrance_lat, entrance_lng, max_connector_meters=MAX_ENTRANCE_ROUTING_SNAP_DISTANCE_METERS
+):
+    """Trim a valid road route where it comes within walking range of an entrance."""
+    road_coordinates = route.get("road_coordinates") or []
+    if not road_coordinates:
+        return None
+
+    meters_per_latitude_degree = 110574.0
+    meters_per_longitude_degree = 111320.0 * math.cos(math.radians(entrance_lat))
+    entrance_route_xy = (0.0, 0.0)
+    best = None
+    distance_along_route_meters = 0.0
+
+    if len(road_coordinates) == 1:
+        segments = [(road_coordinates[0], road_coordinates[0])]
+    else:
+        segments = zip(road_coordinates, road_coordinates[1:])
+
+    for segment_index, (start, end) in enumerate(segments):
+        start_xy = (
+            (start[1] - entrance_lng) * meters_per_longitude_degree,
+            (start[0] - entrance_lat) * meters_per_latitude_degree,
+        )
+        end_xy = (
+            (end[1] - entrance_lng) * meters_per_longitude_degree,
+            (end[0] - entrance_lat) * meters_per_latitude_degree,
+        )
+        dx = end_xy[0] - start_xy[0]
+        dy = end_xy[1] - start_xy[1]
+        segment_squared_length = dx * dx + dy * dy
+        fraction = 0.0 if segment_squared_length == 0 else max(
+            0.0,
+            min(1.0, -(start_xy[0] * dx + start_xy[1] * dy) / segment_squared_length),
+        )
+        projected_lat = start[0] + (end[0] - start[0]) * fraction
+        projected_lng = start[1] + (end[1] - start[1]) * fraction
+        connector_meters = haversine(
+            entrance_lat, entrance_lng, projected_lat, projected_lng
+        ) * 1000.0
+        segment_length_meters = haversine(
+            start[0], start[1], end[0], end[1]
+        ) * 1000.0
+        candidate_distance_along_meters = (
+            distance_along_route_meters + segment_length_meters * fraction
+        )
+        candidate_total_meters = (
+            route.get("start_offset_meters", 0.0)
+            + candidate_distance_along_meters
+            + connector_meters
+        )
+
+        if connector_meters <= max_connector_meters and (
+            best is None or candidate_total_meters < best["total_meters"]
+        ):
+            best = {
+                "segment_index": segment_index,
+                "projected_location": [projected_lat, projected_lng],
+                "connector_meters": connector_meters,
+                "road_distance_meters": candidate_distance_along_meters,
+                "total_meters": candidate_total_meters,
+            }
+        distance_along_route_meters += segment_length_meters
+
+    if best is None:
+        return None
+
+    segment_index = best["segment_index"]
+    truncated_coordinates = list(road_coordinates[: segment_index + 1])
+    projected_location = best["projected_location"]
+    if truncated_coordinates[-1] != projected_location:
+        truncated_coordinates.append(projected_location)
+
+    connector_meters = round(best["connector_meters"], 1)
+    road_distance_meters = round(best["road_distance_meters"], 1)
+    total_distance_meters = round(best["total_meters"], 1)
+    return {
+        **route,
+        "road_coordinates": truncated_coordinates,
+        "final_leg": [projected_location, [entrance_lat, entrance_lng]],
+        "road_distance_meters": road_distance_meters,
+        "target_offset_meters": connector_meters,
+        "total_distance_meters": total_distance_meters,
+        "total_distance_km": round(total_distance_meters / 1000.0, 2),
+        "target_snapped_location": projected_location,
+    }
+
+
 def select_route_candidates(candidates, preferred_center_id=None):
     viable = [
         candidate for candidate in candidates
@@ -961,7 +1050,7 @@ def find_best_evacuation_route(user_lat, user_lng, center_id=None, heading=None)
             continue
 
         all_entrances_info = []
-        center_best_result = None
+        entrance_route_candidates = []
         free_capacity = capacity_by_center[center.id]
 
         for idx, entrance_pt in enumerate(pts):
@@ -972,7 +1061,7 @@ def find_best_evacuation_route(user_lat, user_lng, center_id=None, heading=None)
             _, edge_dist_m, sub_info, is_conn = snap_point_to_road(
                 entrance_lat, entrance_lng, snap_to_intersection=False
             )
-            is_problem = (edge_dist_m > MAX_ENTRANCE_SNAP_DISTANCE_METERS) or (not is_conn)
+            is_problem = (edge_dist_m > MAX_ENTRANCE_ROUTING_SNAP_DISTANCE_METERS) or (not is_conn)
 
             entrance_meta = {
                 "index": idx + 1,
@@ -1008,45 +1097,110 @@ def find_best_evacuation_route(user_lat, user_lng, center_id=None, heading=None)
                 )
                 continue
 
-            total_m = route_res["total_distance_meters"]
-            if center_best_result is None or total_m < center_best_result["walking_distance_meters"]:
-                center_best_result = {
-                    "evacuation_center": {
-                        "id": center.id,
-                        "name": center.name,
-                        "barangays": [
-                            {
-                                "id": link.barangay.id,
-                                "name": link.barangay.name,
-                                "color": link.color,
-                            }
-                            for link in center.barangay_links
-                            if link.barangay is not None
-                        ],
-                        "capacity": center.capacity,
-                        **free_capacity,
-                        "latitude": entrance_lat,
-                        "longitude": entrance_lng,
-                        "chosen_entrance": {
-                            "index": idx + 1,
-                            "name": entrance_name,
-                            "latitude": entrance_lat,
-                            "longitude": entrance_lng,
-                            "snap_distance_meters": round(edge_dist_m, 1),
-                            "nearest_road": sub_info["road_name"] if sub_info else "Unknown",
-                        },
-                        "entrances": all_entrances_info,
-                    },
-                    "distance_km": route_res["total_distance_km"],
-                    "walking_distance_meters": total_m,
-                    "walking_duration_seconds": math.ceil(total_m / 1.38),  # ~5 km/h = 1.38 m/s
-                    "estimated_time_min": max(1, math.ceil((total_m / 1000.0 / 5.0) * 60)),
-                    "route": route_res["road_coordinates"],
-                    "start_leg": route_res["start_leg"],
-                    "final_leg": route_res["final_leg"],
-                    "start_snapped_location": route_res["start_snapped_location"],
-                    "target_snapped_location": route_res["target_snapped_location"],
+            entrance_route_candidates.append(
+                {
+                    "index": idx + 1,
+                    "name": entrance_name,
+                    "latitude": entrance_lat,
+                    "longitude": entrance_lng,
+                    "snap_distance_meters": round(edge_dist_m, 1),
+                    "nearest_road": sub_info["road_name"] if sub_info else "Unknown",
+                    "route": route_res,
                 }
+            )
+
+        # A center entrance may be within 50m of a road used by another entrance's
+        # route. Consider those valid road approaches too, then choose by walking distance.
+        best_route_by_entrance = {
+            candidate["index"]: candidate for candidate in entrance_route_candidates
+        }
+        net = get_road_network()
+        for approach in entrance_route_candidates:
+            for entrance in all_entrances_info:
+                if entrance["has_warning"]:
+                    continue
+                entrance_route = _route_to_entrance_from_existing_path(
+                    approach["route"],
+                    entrance["latitude"],
+                    entrance["longitude"],
+                )
+                if entrance_route is None:
+                    continue
+
+                snap_lat, snap_lng = entrance_route["target_snapped_location"]
+                if _access_line_crosses_closed_road(
+                    entrance["latitude"],
+                    entrance["longitude"],
+                    snap_lat,
+                    snap_lng,
+                    net.get("closed_lines") or [],
+                    net.get("closed_spatial_tree"),
+                ):
+                    continue
+
+                candidate = {
+                    **entrance,
+                    "snap_distance_meters": entrance_route["target_offset_meters"],
+                    "route": entrance_route,
+                }
+                existing = best_route_by_entrance.get(entrance["index"])
+                if (
+                    existing is None
+                    or candidate["route"]["total_distance_meters"]
+                    < existing["route"]["total_distance_meters"]
+                ):
+                    best_route_by_entrance[entrance["index"]] = candidate
+
+        # Compare each entrance's shortest known safe approach by complete walking distance.
+        best_entrance = min(
+            best_route_by_entrance.values(),
+            key=lambda candidate: candidate["route"]["total_distance_meters"],
+            default=None,
+        )
+        center_best_result = None
+        if best_entrance is not None:
+            route_res = best_entrance["route"]
+            total_m = route_res["total_distance_meters"]
+            center_best_result = {
+                "evacuation_center": {
+                    "id": center.id,
+                    "name": center.name,
+                    "barangays": [
+                        {
+                            "id": link.barangay.id,
+                            "name": link.barangay.name,
+                            "color": link.color,
+                        }
+                        for link in center.barangay_links
+                        if link.barangay is not None
+                    ],
+                    "capacity": center.capacity,
+                    **free_capacity,
+                    "latitude": best_entrance["latitude"],
+                    "longitude": best_entrance["longitude"],
+                    "chosen_entrance": {
+                        key: best_entrance[key]
+                        for key in (
+                            "index",
+                            "name",
+                            "latitude",
+                            "longitude",
+                            "snap_distance_meters",
+                            "nearest_road",
+                        )
+                    },
+                    "entrances": all_entrances_info,
+                },
+                "distance_km": route_res["total_distance_km"],
+                "walking_distance_meters": total_m,
+                "walking_duration_seconds": math.ceil(total_m / 1.38),  # ~5 km/h = 1.38 m/s
+                "estimated_time_min": max(1, math.ceil((total_m / 1000.0 / 5.0) * 60)),
+                "route": route_res["road_coordinates"],
+                "start_leg": route_res["start_leg"],
+                "final_leg": route_res["final_leg"],
+                "start_snapped_location": route_res["start_snapped_location"],
+                "target_snapped_location": route_res["target_snapped_location"],
+            }
 
         if center_best_result is not None:
             center_candidates.append(center_best_result)
@@ -1161,7 +1315,7 @@ def find_best_evacuation_route(user_lat, user_lng, center_id=None, heading=None)
 
 def audit_problem_entrances():
     """
-    Scans all active centers for entrances with snap distance > 25m or disconnected roads.
+    Scans active centers for entrances with snap distance > 50m or disconnected roads.
     Returns list of problem entrance descriptors.
     """
     centers = EvacuationCenter.query.filter_by(is_active=True).all()
@@ -1180,8 +1334,8 @@ def audit_problem_entrances():
             lat, lng = pt.y, pt.x
             _, edge_dist_m, sub_info, is_conn = snap_point_to_road(lat, lng)
             reasons = []
-            if edge_dist_m > MAX_ENTRANCE_SNAP_DISTANCE_METERS:
-                reasons.append(f"Snap distance is {edge_dist_m:.1f}m (> 25m threshold)")
+            if edge_dist_m > MAX_ENTRANCE_ROUTING_SNAP_DISTANCE_METERS:
+                reasons.append(f"Snap distance is {edge_dist_m:.1f}m (> 50m threshold)")
             if not is_conn:
                 reasons.append("Road segment is not connected to the walkable network")
 

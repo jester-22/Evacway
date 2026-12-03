@@ -23,7 +23,10 @@ import {
   evaluateOffRouteDebounce,
   isAcceptableGpsAccuracy,
   getValidMovementHeading,
-  hasArrivedAtEntrance,
+  hasArrivedAtEvacuationCenter,
+  getNextArrivalReadingCount,
+  MAX_CENTER_ARRIVAL_GPS_ACCURACY_METERS,
+  CENTER_ARRIVAL_CONFIRMATION_READINGS,
   ON_ROUTE_SNAP_THRESHOLD_METERS,
   findNearbyBlockedRoad,
   BLOCKED_ROAD_CLEAR_THRESHOLD_METERS,
@@ -397,6 +400,48 @@ const NAV_OFF_ROUTE_CONSECUTIVE_READINGS = 2;
 const NAV_REROUTE_COOLDOWN_MS = 5000;
 const NAV_REROUTE_CONNECTOR_HOLD_MS = 4000;
 const NAV_AUTO_FOLLOW_RESUME_MS = 10000;
+
+function findArrivalCenterFeature(centerCollection, target) {
+  const features = Array.isArray(centerCollection?.features) ? centerCollection.features : [];
+  if (!target) return null;
+
+  const targetId = target.id ?? target.center_id ?? target.evacuation_center_id;
+  const byId = targetId == null
+    ? null
+    : features.find((feature) =>
+      String(
+        feature.properties?.id ??
+        feature.properties?.center_id ??
+        feature.properties?.evacuation_center_id ??
+        feature.id
+      ) === String(targetId)
+    );
+  if (byId) return byId;
+
+  const targetName = String(target.name ?? target.center_name ?? "").trim().toLowerCase();
+  return targetName
+    ? features.find((feature) =>
+      String(feature.properties?.name ?? feature.properties?.center_name ?? feature.name ?? "")
+        .trim()
+        .toLowerCase() === targetName
+    ) || null
+    : null;
+}
+
+function isInsideArrivalCenterPolygon(userLocation, target, centerCollection) {
+  const centerFeature = findArrivalCenterFeature(centerCollection, target);
+  const targetGeometry = target?.geometry?.type === "Feature"
+    ? target.geometry.geometry
+    : target?.geometry;
+  const centerGeometry = centerFeature?.geometry || targetGeometry || target?.feature?.geometry;
+  return Boolean(
+    centerGeometry &&
+    hasArrivedAtEvacuationCenter({
+      userLocation,
+      centerGeometry,
+    })
+  );
+}
 
 function removeRouteConnector(map) {
   if (!map) return;
@@ -1691,6 +1736,10 @@ const ResidentHome = () => {
     rooms,
     buildingsGeoJSON
   } = useEvacuationData();
+  const evacCentersRef = useRef(evacCenters);
+  useEffect(() => {
+    evacCentersRef.current = evacCenters;
+  }, [evacCenters]);
 
   const {
     route,
@@ -1704,6 +1753,36 @@ const ResidentHome = () => {
   const routeSafetySignatureRef = useRef(null);
   const [routeDetailsOpen, setRouteDetailsOpen] = useState(false);
   const [otherCentersOpen, setOtherCentersOpen] = useState(false);
+  const routeOrigin = route?._requestedOrigin;
+  const routeOriginLat = Number(routeOrigin?.lat);
+  const routeOriginLng = Number(routeOrigin?.lng);
+  const hasValidRouteOrigin =
+    routeOrigin?.lat != null &&
+    routeOrigin?.lng != null &&
+    Number.isFinite(routeOriginLat) &&
+    Number.isFinite(routeOriginLng);
+  const routeNavigationBlockReason = useMemo(() => {
+    if (!route) return "";
+    if (!sogodBoundary) {
+      return sogodBoundaryQuery.isError
+        ? "Couldn't verify the Sogod boundary, so navigation is unavailable."
+        : "Checking the Sogod boundary...";
+    }
+    if (
+      hasValidRouteOrigin &&
+      !isInsideSogodBoundary([routeOriginLng, routeOriginLat], sogodBoundary)
+    ) {
+      return "This route starts outside Sogod. Request a route from inside the boundary.";
+    }
+    return "";
+  }, [
+    route,
+    sogodBoundary,
+    sogodBoundaryQuery.isError,
+    hasValidRouteOrigin,
+    routeOriginLat,
+    routeOriginLng,
+  ]);
   const routeWalkMinutes = Number(
     route?.estimated_time_min
     ?? (route ? estimateTravelTimes(route.distance_km || 0).walking : 0)
@@ -1913,6 +1992,9 @@ const ResidentHome = () => {
   const activeWalkingStepRef = useRef(0);
   const navigationWatchIdRef = useRef(null);
   const navigationActiveRef = useRef(false);
+  const navigationStartCameraRef = useRef(null);
+  const consecutiveArrivalReadingsRef = useRef(0);
+  const arrivalHandledRef = useRef(false);
   const routeDataRef = useRef(route);
   const lastRerouteAtRef = useRef(0);
   const reroutingRef = useRef(false);
@@ -1930,6 +2012,11 @@ const ResidentHome = () => {
   const liveUserLocationRef = useRef(null);
   const userMarkerElementRef = useRef(null);
   const [arrivalToast, setArrivalToast] = useState("");
+  const [arrivalPrompt, setArrivalPrompt] = useState(null);
+  const [arrivalSelectedMemberIds, setArrivalSelectedMemberIds] = useState([]);
+  const [arrivalCheckInSaving, setArrivalCheckInSaving] = useState(false);
+  const [arrivalCheckInError, setArrivalCheckInError] = useState("");
+  const arrivalPromptRef = useRef(null);
   useEffect(() => {
     if (!arrivalToast) return undefined;
     const timer = setTimeout(() => setArrivalToast(""), 6000);
@@ -1940,6 +2027,8 @@ const ResidentHome = () => {
   const activeEntranceRef = useRef(null);
   const navigationRemainingMetersRef = useRef(null);
   const [navigationLocationConfirmation, setNavigationLocationConfirmation] = useState(null);
+  const [isCheckingNavigationLocation, setIsCheckingNavigationLocation] = useState(false);
+  const checkingNavigationLocationRef = useRef(false);
   const [assistanceLocationConfirmation, setAssistanceLocationConfirmation] = useState(null);
   const [lostSignal, setLostSignal] = useState(false);
   const lastGoodReadingTimeRef = useRef(0);
@@ -2609,11 +2698,16 @@ const ResidentHome = () => {
           return;
         }
         setMyCenter({
-          evacuation_center: { name: result.center_name },
+          evacuation_center: {
+            id: result.center_id,
+            name: result.center_name,
+          },
+          resident_id: result.resident_id ?? user?.resident_id,
+          family_id: result.family_id ?? null,
+          family_members: Array.isArray(result.family_members) ? result.family_members : [],
           center_is_mapped: result.center_is_mapped,
           building_is_mapped: result.building_is_mapped,
           room: result.room || null,
-          resident_id: user?.resident_id,
           is_checked_in: result.is_checked_in,
         });
         setMyCenterStatus("assigned");
@@ -2662,86 +2756,146 @@ const ResidentHome = () => {
     } : previous);
   }, [myCenter, evacCenters, buildingsGeoJSON]);
 
-  // Automatic GPS arrival & check-in detection
+  // Resident arrival confirmation
   // --------------------------------------------------
-  const autoCheckInAttemptedRef = useRef(false);
   const latestMyCenterRef = useRef(myCenter);
   useEffect(() => {
     latestMyCenterRef.current = myCenter;
   }, [myCenter]);
 
-  useEffect(() => {
-    if (!isLoggedInResident || !myLocation || !myCenter || myCenter.is_checked_in) return;
-    if (autoCheckInAttemptedRef.current) return;
+  function clearRouteAfterArrival() {
+    routeDataRef.current = null;
+    activeEntranceRef.current = null;
+    navigationRemainingMetersRef.current = 0;
+    setRoute(null);
+    setNavigationLocationConfirmation(null);
+    setNavigationRemainingMeters(0);
+    setNavigationRemainingSeconds(0);
+    activeWalkingStepRef.current = 0;
+    setActiveWalkingStep(0);
+    stopWalkingNavigation("You've arrived", { restoreRoute: false });
+  }
 
-    const targetCenterId = myCenter.evacuation_center?.id;
-    if (!targetCenterId) return;
+  async function openResidentArrivalPrompt(targetCenter, location) {
+    const centerName = targetCenter?.name || targetCenter?.center_name || "the evacuation center";
+    const centerId = targetCenter?.id ?? targetCenter?.center_id ?? null;
+    clearRouteAfterArrival();
+    setArrivalToast(`You've arrived at ${centerName}.`);
 
-    const centerFeature = evacCenters?.features?.find(
-      (f) => String(f.properties?.id ?? f.id) === String(targetCenterId)
-    );
+    if (!isLoggedInResident) return;
 
-    let isInside = false;
-    const userPoint = [myLocation.lng, myLocation.lat];
-
-    if (centerFeature?.geometry?.coordinates) {
-      isInside = isPointInGeoPolygon(userPoint, centerFeature.geometry.coordinates);
-    }
-
-    if (!isInside) {
-      let centerCoord = null;
-      if (centerFeature) {
-        centerCoord = getCenterCoordinates(centerFeature);
-      }
-      if (!centerCoord && myCenter.evacuation_center) {
-        const cProps = myCenter.evacuation_center;
-        if (cProps.latitude != null && cProps.longitude != null) {
-          centerCoord = {
-            latitude: Number(cProps.latitude),
-            longitude: Number(cProps.longitude),
+    let currentMyCenter = latestMyCenterRef.current || myCenter;
+    if (!Array.isArray(currentMyCenter?.family_members) || currentMyCenter.family_members.length === 0) {
+      try {
+        const result = await api.getMyEvacuationCenter();
+        if (result?.center_name) {
+          currentMyCenter = {
+            evacuation_center: {
+              id: result.center_id,
+              name: result.center_name,
+            },
+            resident_id: result.resident_id ?? user?.resident_id,
+            family_id: result.family_id ?? null,
+            family_members: Array.isArray(result.family_members) ? result.family_members : [],
+            is_checked_in: result.is_checked_in,
           };
+          latestMyCenterRef.current = currentMyCenter;
+          setMyCenter(currentMyCenter);
+          setMyCenterStatus("assigned");
         }
-      }
-      if (centerCoord) {
-        const cLat = Number(centerCoord.latitude ?? centerCoord.lat);
-        const cLng = Number(centerCoord.longitude ?? centerCoord.lng);
-        if (Number.isFinite(cLat) && Number.isFinite(cLng)) {
-          const dist = getDistanceMeters([myLocation.lat, myLocation.lng], [cLat, cLng]);
-          if (dist <= 50) {
-            isInside = true;
-          }
-        }
+      } catch {
+        // The arrival toast still informs the resident if the roster cannot load.
       }
     }
 
-    if (isInside) {
-      autoCheckInAttemptedRef.current = true;
-      const payload = {
-        center_id: targetCenterId,
-        resident_id: myCenter.resident_id,
-        family_id: myCenter.family_id,
-        latitude: myLocation.lat,
-        longitude: myLocation.lng,
-      };
+    const assignedCenter = currentMyCenter?.evacuation_center || {};
+    const assignedId = assignedCenter.id ?? assignedCenter.center_id ?? null;
+    const sameAssignedCenter = centerId != null && assignedId != null
+      ? String(centerId) === String(assignedId)
+      : String(assignedCenter.name || "").trim().toLowerCase() ===
+        String(centerName).trim().toLowerCase();
+    const members = Array.isArray(currentMyCenter?.family_members)
+      ? currentMyCenter.family_members
+      : [];
 
-      api.autoGeofenceCheckIn(payload)
-        .then((res) => {
-          if (res.success) {
-            setMyCenter((prev) => (prev ? { ...prev, is_checked_in: true, checkin_status: "Checked in" } : prev));
-            const roomTxt = res.room_number ? ` Assigned room: ${res.room_number}.` : "";
-            setArrivalToast(
-              `🎉 Welcome to ${res.center_name || myCenter.evacuation_center?.name || "your evacuation center"}! Your arrival has been confirmed.${roomTxt}`
-            );
-          }
-        })
-        .catch((err) => {
-          console.warn("Auto check-in check:", err);
-          if (err?.status !== 401 && err?.status !== 403) {
-            autoCheckInAttemptedRef.current = false;
-          }
-        });
+    if (!sameAssignedCenter || members.length === 0) return;
+    if (!members.some((member) => !member.is_checked_in)) return;
+    if (arrivalPromptRef.current && String(arrivalPromptRef.current.center_id) === String(centerId)) return;
+
+    const residentId = Number(currentMyCenter.resident_id ?? user?.resident_id);
+    const selectedIds = members
+      .filter((member) => member.is_checked_in)
+      .map((member) => Number(member.id));
+    if (Number.isFinite(residentId) && members.some((member) => Number(member.id) === residentId)) {
+      selectedIds.push(residentId);
     }
-  }, [myLocation, myCenter, evacCenters, isLoggedInResident]);
+    const prompt = {
+      center_id: centerId,
+      center_name: centerName,
+      family_id: currentMyCenter.family_id ?? null,
+      resident_id: residentId,
+      latitude: Number(location?.lat),
+      longitude: Number(location?.lng),
+      members,
+    };
+    arrivalPromptRef.current = prompt;
+    setArrivalPrompt(prompt);
+    setArrivalSelectedMemberIds([...new Set(selectedIds)]);
+    setArrivalCheckInError("");
+  }
+
+  function closeResidentArrivalPrompt() {
+    arrivalPromptRef.current = null;
+    setArrivalPrompt(null);
+    setArrivalSelectedMemberIds([]);
+    setArrivalCheckInError("");
+  }
+
+  function toggleArrivalMember(member) {
+    if (!arrivalPrompt || member.is_checked_in || Number(member.id) === Number(arrivalPrompt.resident_id)) return;
+    const memberId = Number(member.id);
+    setArrivalSelectedMemberIds((current) =>
+      current.includes(memberId)
+        ? current.filter((id) => id !== memberId)
+        : [...current, memberId]
+    );
+  }
+
+  async function confirmResidentArrival() {
+    if (!arrivalPrompt || arrivalCheckInSaving) return;
+    const selectedIds = [...new Set([
+      ...arrivalSelectedMemberIds.map(Number),
+      Number(arrivalPrompt.resident_id),
+    ])].filter(Number.isFinite);
+    setArrivalCheckInSaving(true);
+    setArrivalCheckInError("");
+    try {
+      const result = await api.autoGeofenceCheckIn({
+        center_id: arrivalPrompt.center_id,
+        resident_id: arrivalPrompt.resident_id,
+        family_id: arrivalPrompt.family_id,
+        resident_ids: selectedIds,
+        latitude: arrivalPrompt.latitude,
+        longitude: arrivalPrompt.longitude,
+      });
+      const checkedInIds = new Set(selectedIds);
+      setMyCenter((previous) => previous ? {
+        ...previous,
+        is_checked_in: Boolean(result.is_checked_in),
+        family_members: (previous.family_members || []).map((member) =>
+          checkedInIds.has(Number(member.id)) ? { ...member, is_checked_in: true } : member
+        ),
+      } : previous);
+      arrivalPromptRef.current = null;
+      setArrivalPrompt(null);
+      setArrivalSelectedMemberIds([]);
+      setArrivalToast(`You've arrived at ${arrivalPrompt.center_name}. Your check-in is saved.`);
+    } catch (error) {
+      setArrivalCheckInError(error?.message || "Could not save the arrival. Please ask center staff for help.");
+    } finally {
+      setArrivalCheckInSaving(false);
+    }
+  }
 
   // --------------------------------------------------
   // Initialize the online Mapbox map or the cached offline OpenFreeMap map.
@@ -4786,9 +4940,34 @@ const ResidentHome = () => {
   // to the nearest one.
   // --------------------------------------------------
 
+  function verifyArrivalAfterRoute(routeData, initialLocation) {
+    const target = routeData?.evacuation_center;
+    if (!target || initialLocation?.is_manual_pin || !navigator.geolocation) return false;
+    if (!isAcceptableGpsAccuracy(initialLocation.accuracy, MAX_CENTER_ARRIVAL_GPS_ACCURACY_METERS)) return false;
+
+    const isInside = isInsideArrivalCenterPolygon(
+      [initialLocation.lat, initialLocation.lng],
+      target,
+      evacCentersRef.current,
+    );
+    if (!isInside || arrivalHandledRef.current) return false;
+
+    arrivalHandledRef.current = true;
+    setNavigationRemainingMeters(0);
+    navigationRemainingMetersRef.current = 0;
+    setNavigationRemainingSeconds(0);
+    openResidentArrivalPrompt(target, initialLocation);
+    return true;
+  }
+
   function handleFindRoute(targetCenterId = null) {
     setNavigationLocationConfirmation(null);
     setAssistanceLocationConfirmation(null);
+    arrivalHandledRef.current = false;
+    arrivalPromptRef.current = null;
+    setArrivalPrompt(null);
+    setArrivalSelectedMemberIds([]);
+    setArrivalToast("");
     setRouteError("");
     setShowRoutePinOption(false);
     setRoute(null);
@@ -4820,6 +4999,18 @@ const ResidentHome = () => {
           lng: pos.coords.longitude,
           accuracy: pos.coords.accuracy,
         };
+
+        const boundary = sogodBoundaryRef.current;
+        if (!boundary) {
+          setFindingRoute(false);
+          setRouteError("Sogod boundary is still loading. Please try again.");
+          return;
+        }
+        if (!isInsideSogodBoundary([loc.lng, loc.lat], boundary)) {
+          setFindingRoute(false);
+          setRouteError("Your current location is outside Sogod. Routes can only be found from inside the boundary.");
+          return;
+        }
 
         setMyLocation(loc);
         setLocationPermission(loc.is_manual_pin ? "manual" : "granted");
@@ -4942,13 +5133,16 @@ const ResidentHome = () => {
           routeSafetySignatureRef.current = routeSafetySignature;
           routeDataRef.current = routeToDisplay;
           setRoute(routeToDisplay);
+          const alreadyArrived = verifyArrivalAfterRoute(routeToDisplay, loc);
           activeWalkingStepRef.current = 0;
           setActiveWalkingStep(0);
           const remainingMeters = routeToDisplay.walking_distance_meters ?? (routeToDisplay.distance_km ? routeToDisplay.distance_km * 1000 : null);
           const remainingSeconds = routeToDisplay.walking_duration_seconds ?? (routeToDisplay.estimated_time_min ? routeToDisplay.estimated_time_min * 60 : null);
-          setNavigationRemainingMeters(remainingMeters);
-          navigationRemainingMetersRef.current = remainingMeters;
-          setNavigationRemainingSeconds(remainingSeconds);
+          if (!alreadyArrived) {
+            setNavigationRemainingMeters(remainingMeters);
+            navigationRemainingMetersRef.current = remainingMeters;
+            setNavigationRemainingSeconds(remainingSeconds);
+          }
 
           setLocationPermission("granted");
         } catch (err) {
@@ -5102,8 +5296,12 @@ const ResidentHome = () => {
     }
   };
 
-  function stopWalkingNavigation(status = "Navigation stopped.") {
+  function stopWalkingNavigation(status = "Navigation stopped.", { restoreRoute = true, restoreCamera = true } = {}) {
+    const startCamera = navigationStartCameraRef.current;
+    navigationStartCameraRef.current = null;
+
     navigationActiveRef.current = false;
+    consecutiveArrivalReadingsRef.current = 0;
     setNavigationActive(false);
     setNavigationStatus(status);
     setIsPannedAway(false);
@@ -5135,7 +5333,7 @@ const ResidentHome = () => {
       removeRouteConnector(map);
       setRouteLayersDimmed(map, false);
       // Restore full route on map if route exists
-      const latestRoute = routeDataRef.current || route;
+      const latestRoute = restoreRoute ? (routeDataRef.current || route) : null;
       if (latestRoute && Array.isArray(latestRoute.route) && map.isStyleLoaded()) {
         const { startLatLng, entranceLatLng } = getRouteEndpoints(latestRoute);
         const roadLockedRestored = buildRoadLockedRouteLngLat(latestRoute.route, entranceLatLng);
@@ -5177,10 +5375,22 @@ const ResidentHome = () => {
           });
         }
       }
+
+      if (restoreCamera && startCamera && typeof map.easeTo === "function") {
+        map.easeTo({
+          center: startCamera.center,
+          zoom: startCamera.zoom,
+          bearing: startCamera.bearing,
+          pitch: startCamera.pitch,
+          ...(startCamera.padding ? { padding: startCamera.padding } : {}),
+          duration: 650,
+          essential: true,
+        });
+      }
     }
   }
 
-  function handleStartWalkingNavigation() {
+  function handleStartWalkingNavigation(verifiedLocation = null) {
     const currentRoute = routeDataRef.current || route;
     const destination = currentRoute?.evacuation_center;
 
@@ -5194,14 +5404,96 @@ const ResidentHome = () => {
       return;
     }
 
-    if (myLocation?.is_manual_pin && currentRoute._requestedOrigin &&
+    if (!verifiedLocation && myLocation?.is_manual_pin && currentRoute._requestedOrigin &&
       (myLocation.lat !== currentRoute._requestedOrigin.lat || myLocation.lng !== currentRoute._requestedOrigin.lng)) {
       handleFindRoute(destination.id);
       return;
     }
-    if (needsLocationConfirmation(myLocation) &&
-      (navigationLocationConfirmation?.location !== myLocation || navigationLocationConfirmation?.route !== currentRoute)) {
-      setNavigationLocationConfirmation({ location: myLocation, route: currentRoute });
+
+    if (!verifiedLocation) {
+      if (!sogodBoundaryRef.current) {
+        setNavigationLocationConfirmation(null);
+        setRouteError("Sogod boundary is still loading. Please try again.");
+        return;
+      }
+      if (checkingNavigationLocationRef.current) return;
+
+      checkingNavigationLocationRef.current = true;
+      setIsCheckingNavigationLocation(true);
+      setRouteError("");
+      navigator.geolocation.getCurrentPosition(
+        (position) => {
+          checkingNavigationLocationRef.current = false;
+          setIsCheckingNavigationLocation(false);
+
+          const boundary = sogodBoundaryRef.current;
+          if (!boundary) {
+            setNavigationLocationConfirmation(null);
+            setRouteError("Sogod boundary is still loading. Please try again.");
+            return;
+          }
+
+          const checkedLocation = {
+            lat: Number(position.coords.latitude),
+            lng: Number(position.coords.longitude),
+            accuracy: Number(position.coords.accuracy),
+            location_source: "gps",
+            is_manual_pin: false,
+          };
+          if (
+            !Number.isFinite(checkedLocation.lat) ||
+            !Number.isFinite(checkedLocation.lng) ||
+            !isInsideSogodBoundary([checkedLocation.lng, checkedLocation.lat], boundary)
+          ) {
+            setNavigationLocationConfirmation(null);
+            setRouteError("Walking navigation is available only within Sogod. Choose a starting point inside the boundary.");
+            return;
+          }
+
+          setMyLocation(checkedLocation);
+          handleStartWalkingNavigation(checkedLocation);
+        },
+        (error) => {
+          checkingNavigationLocationRef.current = false;
+          setIsCheckingNavigationLocation(false);
+          setNavigationLocationConfirmation(null);
+          setRouteError(
+            error?.code === 1
+              ? "Allow location access so EvacWay can check whether you are inside Sogod."
+              : "Couldn't confirm your current location. Please try again."
+          );
+        },
+        { enableHighAccuracy: true, maximumAge: 5000, timeout: 10000 }
+      );
+      return;
+    }
+
+    const originLat = Number(verifiedLocation?.lat);
+    const originLng = Number(verifiedLocation?.lng);
+    if (
+      !Number.isFinite(originLat) ||
+      !Number.isFinite(originLng) ||
+      Math.abs(originLat) > 90 ||
+      Math.abs(originLng) > 180
+    ) {
+      setNavigationLocationConfirmation(null);
+      setRouteError("Couldn't confirm your current location. Please try again.");
+      return;
+    }
+    const navigationOrigin = { ...verifiedLocation, lat: originLat, lng: originLng };
+    const confirmedLocation = navigationLocationConfirmation?.location;
+    const confirmedDistance = confirmedLocation
+      ? getDistanceMeters(
+        [Number(confirmedLocation.lat), Number(confirmedLocation.lng)],
+        [navigationOrigin.lat, navigationOrigin.lng]
+      )
+      : null;
+    const confirmationMatchesCurrentLocation =
+      navigationLocationConfirmation?.route === currentRoute &&
+      Number.isFinite(confirmedDistance) &&
+      confirmedDistance <= NAV_MAX_GPS_ACCURACY_METERS;
+    if (needsLocationConfirmation(navigationOrigin) && !confirmationMatchesCurrentLocation) {
+      setNavigationLocationConfirmation({ location: navigationOrigin, route: currentRoute });
       return;
     }
     setNavigationLocationConfirmation(null);
@@ -5213,11 +5505,41 @@ const ResidentHome = () => {
 
     setRouteError("");
     setArrivalToast("");
+    arrivalHandledRef.current = false;
+    const startHasUsableArrivalGps =
+      !navigationOrigin.is_manual_pin &&
+      isAcceptableGpsAccuracy(navigationOrigin.accuracy, MAX_CENTER_ARRIVAL_GPS_ACCURACY_METERS);
+    const startInsideArrivalZone = startHasUsableArrivalGps && isInsideArrivalCenterPolygon(
+      [navigationOrigin.lat, navigationOrigin.lng],
+      destination,
+      evacCentersRef.current,
+    );
+    if (startInsideArrivalZone) {
+      arrivalHandledRef.current = true;
+      openResidentArrivalPrompt(destination, navigationOrigin);
+      return;
+    }
+    consecutiveArrivalReadingsRef.current = 0;
     unlockAlertAudio();
     blockedRoadWarningRef.current = null;
     setBlockedRoadWarning(null);
     setIsRerouting(false);
     reroutingRef.current = false;
+    const map = mapRef.current;
+    if (!navigationStartCameraRef.current && map) {
+      const center = map.getCenter();
+      const camera = {
+        center: [Number(center?.lng), Number(center?.lat)],
+        zoom: Number(map.getZoom()),
+        bearing: Number(map.getBearing()),
+        pitch: Number(map.getPitch()),
+        padding: typeof map.getPadding === "function" ? map.getPadding() : undefined,
+      };
+      if (camera.center.every(Number.isFinite) &&
+        [camera.zoom, camera.bearing, camera.pitch].every(Number.isFinite)) {
+        navigationStartCameraRef.current = camera;
+      }
+    }
     navigationActiveRef.current = true;
     setNavigationActive(true);
     setNavigationStatus("Starting navigation...");
@@ -5225,9 +5547,10 @@ const ResidentHome = () => {
     consecutiveOffRouteRef.current = 0;
     offRouteSinceRef.current = null;
     lastBatteryThrottleRef.current = null;
-    smoothedDisplayLocationRef.current = myLocation
-      ? { lat: myLocation.lat, lng: myLocation.lng }
-      : null;
+    smoothedDisplayLocationRef.current = {
+      lat: navigationOrigin.lat,
+      lng: navigationOrigin.lng,
+    };
     rerouteConnectorUntilRef.current = 0;
     rerouteStartLegRef.current = null;
     if (autoFollowResumeTimerRef.current) {
@@ -5238,10 +5561,9 @@ const ResidentHome = () => {
     setIsPannedAway(false);
 
     // Initial flat camera: Pitch 0, Bearing 0 (North-up) + immediate route-to-user connection
-    const map = mapRef.current;
-    if (map && myLocation) {
+    if (map && navigationOrigin) {
       map.easeTo({
-        center: [myLocation.lng, myLocation.lat],
+        center: [navigationOrigin.lng, navigationOrigin.lat],
         zoom: Math.max(map.getZoom(), 16.5),
         pitch: 0,
         bearing: 0,
@@ -5251,7 +5573,7 @@ const ResidentHome = () => {
       if (map.isStyleLoaded() && Array.isArray(currentRoute?.route) && currentRoute.route.length > 0) {
         const { entranceLatLng: startEntranceLatLng } = getRouteEndpoints(currentRoute);
         const startSnap = snapAndTrimRoutePolyline(
-          [myLocation.lat, myLocation.lng],
+          [navigationOrigin.lat, navigationOrigin.lng],
           currentRoute.route,
           { entranceLatLng: startEntranceLatLng }
         );
@@ -5263,11 +5585,11 @@ const ResidentHome = () => {
           startSnap.distanceToRoute > ON_ROUTE_SNAP_THRESHOLD_METERS &&
           Array.isArray(startSnap.snappedPoint) &&
           startSnap.snappedPoint.length >= 2
-            ? [[myLocation.lat, myLocation.lng], startSnap.snappedPoint, ...startRest]
-            : [[myLocation.lat, myLocation.lng], ...startRest];
+            ? [[navigationOrigin.lat, navigationOrigin.lng], startSnap.snappedPoint, ...startRest]
+            : [[navigationOrigin.lat, navigationOrigin.lng], ...startRest];
         let startCoords = buildRoadLockedRouteLngLat(startConnectedPoints, startEntranceLatLng);
         if (startCoords.length >= 2) {
-          startCoords = [[myLocation.lng, myLocation.lat], ...startCoords.slice(1)];
+          startCoords = [[navigationOrigin.lng, navigationOrigin.lat], ...startCoords.slice(1)];
           map.getSource("evacuation-route")?.setData({
             type: "Feature",
             geometry: { type: "LineString", coordinates: startCoords },
@@ -5284,7 +5606,7 @@ const ResidentHome = () => {
           startSnap.snappedPoint.length >= 2
         ) {
           updateRouteConnector(map, [
-            [myLocation.lng, myLocation.lat],
+            [navigationOrigin.lng, navigationOrigin.lat],
             [startSnap.snappedPoint[1], startSnap.snappedPoint[0]],
           ]);
         } else {
@@ -5314,6 +5636,31 @@ const ResidentHome = () => {
         setLocationPermission("granted");
 
         const now = Date.now();
+        const rawLocation = [rawLat, rawLng];
+        const latestRoute = routeDataRef.current || currentRoute;
+        const target = latestRoute?.evacuation_center || destination;
+        const canCheckCenterArrival = isAcceptableGpsAccuracy(
+          rawAccuracy,
+          MAX_CENTER_ARRIVAL_GPS_ACCURACY_METERS,
+        );
+        const insideArrivalZone = canCheckCenterArrival && isInsideArrivalCenterPolygon(
+          rawLocation,
+          target,
+          evacCentersRef.current,
+        );
+        consecutiveArrivalReadingsRef.current = getNextArrivalReadingCount(
+          consecutiveArrivalReadingsRef.current,
+          insideArrivalZone,
+        );
+
+        if (
+          consecutiveArrivalReadingsRef.current >= CENTER_ARRIVAL_CONFIRMATION_READINGS &&
+          !arrivalHandledRef.current
+        ) {
+          arrivalHandledRef.current = true;
+          openResidentArrivalPrompt(target, { lat: rawLat, lng: rawLng });
+          return;
+        }
 
         // GPS Noise Filtering: ignore incoming GPS updates with poor accuracy (> 50 meters)
         if (!isAcceptableGpsAccuracy(rawAccuracy, NAV_MAX_GPS_ACCURACY_METERS)) {
@@ -5321,6 +5668,7 @@ const ResidentHome = () => {
         }
         lastGoodReadingTimeRef.current = now;
 
+        const chosenEntrance = latestRoute?.chosen_entrance || target?.chosen_entrance || activeEntranceRef.current;
         // Battery: lower update rate to once every 2s if user hasn't moved > 2 m
         if (lastBatteryThrottleRef.current) {
           const timeSince = now - lastBatteryThrottleRef.current.time;
@@ -5337,12 +5685,8 @@ const ResidentHome = () => {
         lastBatteryThrottleRef.current = { lat: rawLat, lng: rawLng, time: now };
         setLostSignal(false);
 
-        const rawLocation = [rawLat, rawLng];
         liveUserLocationRef.current = { lat: rawLat, lng: rawLng };
 
-        const latestRoute = routeDataRef.current || currentRoute;
-        const target = latestRoute?.evacuation_center || destination;
-        const chosenEntrance = latestRoute?.chosen_entrance || target?.chosen_entrance || activeEntranceRef.current;
         const arrivalCoordinates = chosenEntrance
           ? getValidCoordinates([
             chosenEntrance.longitude ?? chosenEntrance.lng,
@@ -5554,43 +5898,6 @@ const ResidentHome = () => {
           );
         }
 
-        // Strict Entrance Arrival Check:
-        // Only mark arrived when user is within 10m of the entrance AND <= 12m of walking route remains
-        if (
-          effectiveEntranceLatLng &&
-          hasArrivedAtEntrance({
-            userLocation: rawLocation,
-            entranceLatLng: effectiveEntranceLatLng,
-            remainingRouteMeters: remainingDistance,
-          })
-        ) {
-          setNavigationRemainingMeters(0);
-          navigationRemainingMetersRef.current = 0;
-          setNavigationRemainingSeconds(0);
-          const arrivalMsg = "You have arrived";
-          setArrivalToast(arrivalMsg);
-
-          // Auto check-in if user has assigned center
-          const currentMyCenter = latestMyCenterRef.current;
-          const targetCenterId = target?.id || target?.center_id;
-          if (currentMyCenter && !currentMyCenter.is_checked_in && targetCenterId) {
-            api.autoGeofenceCheckIn({
-              center_id: targetCenterId,
-              resident_id: currentMyCenter.resident_id,
-              family_id: currentMyCenter.family_id,
-              latitude: rawLat,
-              longitude: rawLng,
-            }).then((res) => {
-              if (res.success) {
-                setMyCenter((prev) => (prev ? { ...prev, is_checked_in: true, checkin_status: "Checked in" } : prev));
-              }
-            }).catch(() => { });
-          }
-
-          stopWalkingNavigation(arrivalMsg);
-          return;
-        }
-
         const roundedRemainingMeters = Math.round(remainingDistance);
         setNavigationRemainingMeters(roundedRemainingMeters);
         navigationRemainingMetersRef.current = roundedRemainingMeters;
@@ -5757,35 +6064,9 @@ const ResidentHome = () => {
                   return;
                 }
 
-                let candidateEntrance =
+                const candidateEntrance =
                   backendResult?.chosen_entrance || backendResult?.evacuation_center?.chosen_entrance || null;
-                const currentEntrance =
-                  activeEntranceRef.current
-                  || latestRoute?.chosen_entrance
-                  || latestRoute?.evacuation_center?.chosen_entrance
-                  || null;
-                const entranceIdentity = (ent) =>
-                  ent ? (ent.id ?? ent.index ?? ent.name ?? `${ent.lat},${ent.lng}`) : null;
-
-                // Hysteresis: only switch if another entrance becomes at least 20% and 100m shorter
-                if (
-                  currentEntrance
-                  && candidateEntrance
-                  && entranceIdentity(candidateEntrance) !== entranceIdentity(currentEntrance)
-                ) {
-                  const currentMeters = navigationRemainingMetersRef.current ?? (latestRoute.distance_km ? latestRoute.distance_km * 1000 : 999999);
-                  const candidateMeters = (backendResult.distance_km ?? 0) * 1000;
-                  const isSignificantlyShorter = (candidateMeters <= currentMeters - 100) && (candidateMeters <= currentMeters * 0.8);
-                  if (!isSignificantlyShorter) {
-                    console.log(`[Navigation] Retaining current entrance "${currentEntrance.name}" (candidate "${candidateEntrance.name}" was not >= 20% and 100m shorter)`);
-                    candidateEntrance = currentEntrance;
-                  } else {
-                    console.log(`[Navigation] Switching to entrance "${candidateEntrance.name}" (${candidateMeters}m vs ${currentMeters}m)`);
-                    activeEntranceRef.current = candidateEntrance;
-                  }
-                } else if (candidateEntrance) {
-                  activeEntranceRef.current = candidateEntrance;
-                }
+                if (candidateEntrance) activeEntranceRef.current = candidateEntrance;
 
                 const safeRoutePoints =
                   Array.isArray(backendResult?.route) && backendResult.route.length > 0
@@ -6355,7 +6636,9 @@ const ResidentHome = () => {
         const result = await api.getMyEvacuationCenter();
         if (result?.center_name) {
           setMyCenter(centerView(result.center_name, result.room || null, {
-            resident_id: user?.resident_id,
+            resident_id: result.resident_id ?? user?.resident_id,
+            family_id: result.family_id ?? null,
+            family_members: Array.isArray(result.family_members) ? result.family_members : [],
             is_checked_in: result.is_checked_in,
             center_is_mapped: result.center_is_mapped,
             building_is_mapped: result.building_is_mapped,
@@ -8782,16 +9065,32 @@ const ResidentHome = () => {
               {routeWalkMinutes <= LONG_WALK_THRESHOLD_MINUTES && (
                 <p className="route-mode-note route-mode-note-compact">Walking routes only.</p>
               )}
-              {navigationLocationConfirmation?.location === myLocation && navigationLocationConfirmation?.route === route && needsLocationConfirmation(myLocation) && (
+              {routeNavigationBlockReason && (
+                <p className="route-location-confirmation" role="alert">
+                  {routeNavigationBlockReason}
+                </p>
+              )}
+              {!routeNavigationBlockReason && navigationLocationConfirmation?.location === myLocation && navigationLocationConfirmation?.route === route && needsLocationConfirmation(myLocation) && (
                 <p className="route-location-confirmation" role="status">Check your starting point on the map, then confirm to start.</p>
               )}
               <button
                 type="button"
                 className="route-preview-start-btn"
-                onClick={handleStartWalkingNavigation}
+                onClick={() => handleStartWalkingNavigation()}
+                disabled={isCheckingNavigationLocation || Boolean(routeNavigationBlockReason)}
+                aria-busy={isCheckingNavigationLocation}
+                title={routeNavigationBlockReason || "Start walking navigation"}
               >
                 <FontAwesomeIcon icon={faPersonWalking} />
-                <span>{navigationLocationConfirmation?.location === myLocation && navigationLocationConfirmation?.route === route && needsLocationConfirmation(myLocation) ? "Confirm and start" : "Start walking navigation"}</span>
+                <span>
+                  {isCheckingNavigationLocation
+                    ? "Checking location..."
+                    : routeNavigationBlockReason
+                      ? "Navigation unavailable"
+                      : navigationLocationConfirmation?.location === myLocation && navigationLocationConfirmation?.route === route && needsLocationConfirmation(myLocation)
+                      ? "Confirm and start"
+                      : "Start walking navigation"}
+                </span>
               </button>
               {routeDetailsOpen && (
                 <div className="route-preview-details">
@@ -8843,6 +9142,81 @@ const ResidentHome = () => {
           <FontAwesomeIcon icon={faLocationCrosshairs} />
           <span>Re-center</span>
         </button>
+      )}
+
+      {arrivalPrompt && (
+        <div className="mc-overlay arrival-checkin-overlay">
+          <section
+            className="mc-modal arrival-checkin-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="resident-arrival-title"
+          >
+            <header className="mc-header">
+              <div>
+                <span className="arrival-checkin-eyebrow">Arrival check-in</span>
+                <h3 id="resident-arrival-title">You’re at {arrivalPrompt.center_name}</h3>
+              </div>
+              <button
+                type="button"
+                className="mc-close"
+                onClick={closeResidentArrivalPrompt}
+                disabled={arrivalCheckInSaving}
+                aria-label="Close arrival check-in"
+              >
+                <FontAwesomeIcon icon={faXmark} />
+              </button>
+            </header>
+            <div className="mc-body arrival-checkin-body">
+              <p className="mc-hint">Who arrived with you? Select the members of your household who are here.</p>
+              <div className="arrival-checkin-members">
+                {arrivalPrompt.members.map((member) => {
+                  const memberId = Number(member.id);
+                  const selected = arrivalSelectedMemberIds.includes(memberId);
+                  const isCurrentResident = memberId === Number(arrivalPrompt.resident_id);
+                  return (
+                    <label
+                      className={`arrival-checkin-member${selected ? " is-selected" : ""}`}
+                      key={member.id}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={selected}
+                        disabled={arrivalCheckInSaving || member.is_checked_in || isCurrentResident}
+                        onChange={() => toggleArrivalMember(member)}
+                      />
+                      <span className="arrival-checkin-member-info">
+                        <strong>{member.name || "Family member"}{isCurrentResident ? " (you)" : ""}</strong>
+                        <span>{member.is_checked_in ? "Already checked in" : member.relationship || "Family member"}</span>
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+              {arrivalCheckInError && (
+                <div className="arrival-checkin-error" role="alert">{arrivalCheckInError}</div>
+              )}
+            </div>
+            <footer className="mc-actions arrival-checkin-actions">
+              <button
+                type="button"
+                className="mc-btn"
+                onClick={closeResidentArrivalPrompt}
+                disabled={arrivalCheckInSaving}
+              >
+                Not now
+              </button>
+              <button
+                type="button"
+                className="mc-btn mc-btn-primary"
+                onClick={confirmResidentArrival}
+                disabled={arrivalCheckInSaving || !arrivalSelectedMemberIds.length}
+              >
+                {arrivalCheckInSaving ? "Saving…" : "Confirm arrival"}
+              </button>
+            </footer>
+          </section>
+        </div>
       )}
 
       {/* Arrival toast message */}

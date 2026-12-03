@@ -38,7 +38,12 @@ from models import (
 from geoalchemy2.shape import to_shape, from_shape
 from shapely.geometry import mapping, Polygon, MultiPoint, Point
 from flask_jwt_extended import get_jwt_identity
-from utils import get_optional_caller, public_room_payload, role_required
+from utils import (
+    get_optional_caller,
+    is_resident_in_active_roster_year,
+    public_room_payload,
+    role_required,
+)
 from services.non_registered_evacuees import center_occupancy, present_counts, table_ready
 from services.notifications import (
     create_resident_notifications,
@@ -2533,7 +2538,7 @@ def _validate_center_evacuation_schedule(center, action='check_in'):
 
 def _sync_operation_check_in_records(center, assignments, resident_ids_present=None, action='check_in', current_user_id=None, method='manual', now=None):
     if not center or not assignments:
-        return
+        return True
     if now is None:
         now = philippines_now()
 
@@ -2558,7 +2563,7 @@ def _sync_operation_check_in_records(center, assignments, resident_ids_present=N
             db.session.flush()
 
         if not active_op:
-            return
+            return True
 
         present_set = set(int(rid) for rid in resident_ids_present) if resident_ids_present is not None else None
 
@@ -2595,8 +2600,30 @@ def _sync_operation_check_in_records(center, assignments, resident_ids_present=N
                 if rec:
                     rec.status = 'checked_out'
                     rec.checked_out_at = now
-    except Exception as e:
-        print(f"Warning: error syncing operation check-in records: {e}")
+    except Exception:
+        current_app.logger.exception("Could not sync evacuation operation check-in records")
+        return False
+    return True
+
+
+def _run_checkin_side_effects_best_effort(callback, failure_message):
+    """Commit optional arrival side effects without undoing the saved arrival."""
+    try:
+        if callback() is False:
+            try:
+                db.session.rollback()
+            except Exception:
+                current_app.logger.exception("Could not roll back optional resident arrival updates")
+            return False
+        db.session.commit()
+        return True
+    except Exception:
+        try:
+            db.session.rollback()
+        except Exception:
+            current_app.logger.exception("Could not roll back optional resident arrival updates")
+        current_app.logger.exception(failure_message)
+        return False
 
 
 # ---------------------------------------------------------------------------
@@ -2789,6 +2816,7 @@ def auto_geofence_check_in():
 
     requested_resident_id = data.get('resident_id')
     requested_family_id = data.get('family_id')
+    requested_resident_ids = data.get('resident_ids')
     try:
         if requested_resident_id is not None and int(requested_resident_id) != resident.id:
             return jsonify({"error": "Resident access required."}), 403
@@ -2797,14 +2825,41 @@ def auto_geofence_check_in():
     except (TypeError, ValueError):
         return jsonify({"error": "Resident access required."}), 403
 
-    resident_id = resident.id if requested_resident_id is not None else None
-    family_id = resident.family_id if requested_family_id is not None else None
+    resident_id = resident.id
+    family_id = resident.family_id
     center_id = data.get('center_id')
     lat = data.get('latitude')
     lng = data.get('longitude')
 
-    if not center_id or (not resident_id and not family_id):
-        return jsonify({"error": "center_id and resident_id or family_id required"}), 400
+    if not center_id:
+        return jsonify({"error": "center_id is required"}), 400
+
+    selected_resident_ids = None
+    if requested_resident_ids is not None:
+        if (
+            not isinstance(requested_resident_ids, list)
+            or not requested_resident_ids
+            or len(requested_resident_ids) > 100
+            or any(isinstance(value, bool) for value in requested_resident_ids)
+        ):
+            return jsonify({"error": "Select at least one valid family member."}), 400
+        try:
+            selected_resident_ids = list(dict.fromkeys(
+                int(value) for value in requested_resident_ids
+            ))
+        except (TypeError, ValueError):
+            return jsonify({"error": "Family member IDs must be valid numbers."}), 400
+        if resident.id not in selected_resident_ids:
+            return jsonify({"error": "Your own arrival must be included."}), 400
+
+        allowed_members = Resident.query.filter(
+            Resident.id.in_(selected_resident_ids),
+            Resident.family_id == resident.family_id if resident.family_id else Resident.id == resident.id,
+        ).all()
+        if {member.id for member in allowed_members} != set(selected_resident_ids):
+            return jsonify({"error": "You can only check in members of your own family."}), 403
+        if any(not is_resident_in_active_roster_year(member)[0] for member in allowed_members):
+            return jsonify({"error": "One or more selected family members are not in the active roster."}), 403
 
     center = EvacuationCenter.query.get(center_id)
     if not center:
@@ -2814,7 +2869,7 @@ def auto_geofence_check_in():
     if not is_valid:
         return jsonify({"success": False, "message": err_msg, "error": err_msg}), 400
 
-    # Validate coordinate overlap / proximity to the center entrance (<= 15m)
+    # Validate coordinate overlap / proximity to any center entrance (<= 40m)
     import math
     if lat is None or lng is None:
         return jsonify({
@@ -2855,7 +2910,7 @@ def auto_geofence_check_in():
             ent_shape = to_shape(center.entrance_geom)
             ent_pts = list(ent_shape.geoms) if hasattr(ent_shape, "geoms") else [ent_shape]
             for e_pt in ent_pts:
-                if _haversine_m(u_lat, u_lng, float(e_pt.y), float(e_pt.x)) <= 15.0:
+                if _haversine_m(u_lat, u_lng, float(e_pt.y), float(e_pt.x)) <= 40.0:
                     is_inside = True
                     break
         except Exception:
@@ -2877,19 +2932,14 @@ def auto_geofence_check_in():
         }), 400
 
     # Collect target resident IDs
-    target_resident_ids = []
-    family = None
-    if family_id:
-        family = Family.query.get(family_id)
+    target_resident_ids = selected_resident_ids or []
+    family = db.session.get(Family, family_id) if family_id else None
+    if selected_resident_ids is None:
         if family:
             residents = Resident.query.filter_by(family_id=family.id).all()
             target_resident_ids = [r.id for r in residents]
-    elif resident_id:
-        res = Resident.query.get(resident_id)
-        if res:
-            target_resident_ids = [res.id]
-            if res.family_id:
-                family = Family.query.get(res.family_id)
+        else:
+            target_resident_ids = [resident_id]
 
     assignments = (
         EvacuationAssignment.query
@@ -2908,38 +2958,123 @@ def auto_geofence_check_in():
     if not assignments:
         return jsonify({"error": "No assignment found for this center"}), 404
 
+    if selected_resident_ids is not None and {
+        assignment.resident_id for assignment in assignments
+    } != set(selected_resident_ids):
+        return jsonify({"error": "One or more selected family members are not assigned to this center."}), 400
+
     now = utc_now()
     already_checked_in = all(a.checked_in_at is not None for a in assignments)
+    current_assignment = next(
+        (assignment for assignment in assignments if assignment.resident_id == resident.id),
+        None,
+    )
+    current_checked_in_at = (
+        current_assignment.checked_in_at
+        if current_assignment and current_assignment.checked_in_at
+        else now
+    )
+    current_resident_is_checked_in = bool(
+        current_assignment and current_assignment.checked_in_at
+    )
+    center_name = center.name
+    first_room_assignment = next((a for a in assignments if a.room_id is not None), None)
+    first_room_id = first_room_assignment.room_id if first_room_assignment else None
+
     if not already_checked_in:
         for a in assignments:
             if not a.checked_in_at:
                 a.checked_in_at = now
-        if family:
-            family.evacuation_status = "Evacuated"
+        current_resident_is_checked_in = bool(
+            current_assignment and current_assignment.checked_in_at
+        )
 
-        head_name = family.head_name if family else f"Resident #{resident_id}"
-        fam_code = f" ({family.family_code})" if family and family.family_code else ""
-        db.session.add(SystemLog(action=f"Auto checked in {head_name}{fam_code} at {center.name} via GPS geofence", timestamp=now))
-        _sync_operation_check_in_records(center, assignments, resident_ids_present=None, action='check_in', current_user_id=None, method='geofence', now=now)
+        # The assignment timestamp is the source of truth for arrival. Commit it
+        # before updating family summaries, logs, or operation history.
         db.session.commit()
 
-    # Find assigned room if any
-    first_room_assignment = next((a for a in assignments if a.room_id is not None), None)
+    def _save_arrival_metadata():
+        if family:
+            active_family_ids = [
+                member.id
+                for member in Resident.query.filter_by(family_id=family.id).all()
+                if is_resident_in_active_roster_year(member)[0]
+            ]
+            family_assignments = (
+                EvacuationAssignment.query
+                .filter(EvacuationAssignment.resident_id.in_(active_family_ids))
+                .filter(
+                    or_(
+                        EvacuationAssignment.evacuation_center_id == center_id,
+                        EvacuationAssignment.room_id.in_(
+                            db.session.query(EvacuationCenterRoom.id).filter_by(
+                                evacuation_center_id=center_id
+                            )
+                        ),
+                    )
+                )
+                .all()
+                if active_family_ids
+                else []
+            )
+            checked_family_members = sum(
+                1 for assignment in family_assignments if assignment.checked_in_at is not None
+            )
+            if family_assignments and checked_family_members >= len(family_assignments):
+                family.evacuation_status = "Evacuated"
+            elif checked_family_members:
+                family.evacuation_status = "Partially Evacuated"
+            else:
+                family.evacuation_status = "Assigned"
+
+        if not already_checked_in:
+            head_name = family.head_name if family else f"Resident #{resident_id}"
+            fam_code = f" ({family.family_code})" if family and family.family_code else ""
+            db.session.add(SystemLog(
+                action=f"Auto checked in {head_name}{fam_code} at {center_name} via GPS geofence",
+                timestamp=now,
+            ))
+        return True
+
+    _run_checkin_side_effects_best_effort(
+        _save_arrival_metadata,
+        "Could not save resident arrival metadata",
+    )
+    _run_checkin_side_effects_best_effort(
+        lambda: _sync_operation_check_in_records(
+            center,
+            assignments,
+            resident_ids_present=None,
+            action='check_in',
+            current_user_id=None,
+            method='geofence',
+            now=now,
+        ),
+        "Could not save evacuation operation check-in history",
+    )
+
     room_number = None
     room_floor = None
-    if first_room_assignment:
-        room_obj = EvacuationCenterRoom.query.get(first_room_assignment.room_id)
-        if room_obj:
-            room_number = room_obj.room_number
-            room_floor = room_obj.floor
+    if first_room_id is not None:
+        try:
+            room_obj = EvacuationCenterRoom.query.get(first_room_id)
+            if room_obj:
+                room_number = room_obj.room_number
+                room_floor = room_obj.floor
+        except Exception:
+            try:
+                db.session.rollback()
+            except Exception:
+                current_app.logger.exception("Could not roll back after room details lookup failed")
+            current_app.logger.exception("Could not load room details after resident arrival")
 
     return jsonify({
         "success": True,
         "already_checked_in": already_checked_in,
-        "message": f"Welcome! You have arrived at {center.name}." + (f" Your assigned room is {room_number}" + (f", floor {room_floor}" if room_floor is not None else "") + "." if room_number else ""),
-        "is_checked_in": True,
-        "checked_in_at": to_utc_iso(now),
-        "center_name": center.name,
+        "message": f"Welcome! You have arrived at {center_name}." + (f" Your assigned room is {room_number}" + (f", floor {room_floor}" if room_floor is not None else "") + "." if room_number else ""),
+        "is_checked_in": current_resident_is_checked_in,
+        "checked_in_at": to_utc_iso(current_checked_in_at),
+        "center_name": center_name,
         "room_number": room_number,
         "floor": room_floor
     }), 200

@@ -60,7 +60,7 @@ def get_evacuation_route():
 @routing_bp.route("/api/routing/problem-entrances", methods=["GET"])
 @role_required("admin", "lgu_personnel")
 def get_problem_entrances():
-    """Returns all active center entrances flagged for snap distance > 25m or disconnected roads."""
+    """Returns active center entrances flagged for snap distance > 50m or disconnected roads."""
     problems = audit_problem_entrances()
     return jsonify(
         {

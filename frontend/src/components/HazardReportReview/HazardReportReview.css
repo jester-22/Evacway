@@ -1847,14 +1847,41 @@
   }
 
   .hr-table-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr) auto;
     min-width: 0;
-    gap: 10px;
+    column-gap: 10px;
+    row-gap: 8px;
+    align-items: start;
   }
 
   .hr-table-row,
   .hr-table-grid.hr-skel-row {
     padding: 14px 16px;
+  }
+
+  .hr-table-row .hr-incident-cell {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .hr-table-row .hr-status-cell {
+    grid-column: 2;
+    grid-row: 1;
+    justify-self: end;
+    align-self: start;
+  }
+
+  .hr-table-row .hr-reporter-cell {
+    grid-column: 1;
+    grid-row: 2;
+    align-self: center;
+  }
+
+  .hr-table-row .hr-reported-cell {
+    grid-column: 2;
+    grid-row: 2;
+    justify-self: end;
+    align-self: center;
   }
 
   .hr-chevron-cell {

@@ -36,6 +36,12 @@ TRAPPED_ISOLATED_ROAD_SNAP_METERS = 35.0
 TRAPPED_BLOCKED_ACCESS_CLOSED_METERS = 100.0
 TRAPPED_BLOCKED_ACCESS_OPEN_METERS = 45.0
 MAX_CONNECTED_JUMP_OVER_ISOLATED_METERS = 15.0
+MAX_ALTERNATIVE_ROUTES = 2
+MAX_ROUTE_OVERLAP_RATIO = 0.75
+MAX_ALTERNATIVE_DETOUR_MULTIPLIER = 1.65
+MAX_ALTERNATIVE_DETOUR_ADD_METERS = 450.0
+ALTERNATIVE_PENALTY_FACTORS = (2.5, 4.5, 8.0)
+GENERIC_ROAD_NAMES = {"", "road", "unnamed", "unnamed road", "unknown", "closed road"}
 
 _cached_network = None
 _network_lock = threading.Lock()
@@ -192,6 +198,7 @@ def get_road_network():
                 sub_line = LineString([(lng1, lat1), (lng2, lat2)])
                 dist_km = haversine(lat1, lng1, lat2, lng2)
                 effective_weight_factor = float(seg.base_weight or 1.0)
+                in_hazard_zone = False
                 if hazard_tree is not None:
                     max_hz_mult = 1.0
                     try:
@@ -205,6 +212,8 @@ def get_road_network():
                                 max_hz_mult = max(max_hz_mult, hz_mult)
                         except Exception:
                             continue
+                    if max_hz_mult > 1.0:
+                        in_hazard_zone = True
                     effective_weight_factor *= max_hz_mult
 
                 weight = dist_km * effective_weight_factor
@@ -217,6 +226,7 @@ def get_road_network():
                         weight=weight,
                         length_km=dist_km,
                         base_weight=effective_weight_factor,
+                        in_hazard_zone=in_hazard_zone,
                         is_closed=False,
                         seg_id=seg.id,
                         road_name=seg.road_name or "Road",
@@ -231,6 +241,7 @@ def get_road_network():
                         "seg_id": seg.id,
                         "road_name": seg.road_name or "Road",
                         "base_weight": effective_weight_factor,
+                        "in_hazard_zone": in_hazard_zone,
                         "is_closed": False,
                     }
                 )
@@ -573,6 +584,216 @@ def assess_user_start_access(lat, lng, heading=None):
     }
 
 
+def _canonical_edge_key(pt_a, pt_b):
+    a = (round(float(pt_a[0]), 6), round(float(pt_a[1]), 6))
+    b = (round(float(pt_b[0]), 6), round(float(pt_b[1]), 6))
+    return (a, b) if a <= b else (b, a)
+
+
+def _extract_route_edge_lengths(route_dict):
+    """Return {canonical_edge_key: meters} for a route dict."""
+    if not route_dict:
+        return {}
+    existing = route_dict.get("_edge_lengths")
+    if isinstance(existing, dict) and existing:
+        return existing
+    coords = route_dict.get("road_coordinates") or route_dict.get("route") or []
+    edge_lengths = {}
+    for i in range(len(coords) - 1):
+        p1, p2 = coords[i], coords[i + 1]
+        key = _canonical_edge_key(p1, p2)
+        dist_m = haversine(p1[0], p1[1], p2[0], p2[1]) * 1000.0
+        if dist_m > 0:
+            edge_lengths[key] = edge_lengths.get(key, 0.0) + dist_m
+    return edge_lengths
+
+
+def _route_overlap_ratio(route_a, route_b):
+    """Compute fraction of road length shared between two routes (0.0 to 1.0)."""
+    edges_a = _extract_route_edge_lengths(route_a)
+    edges_b = _extract_route_edge_lengths(route_b)
+    if not edges_a or not edges_b:
+        return 0.0
+    total_a = sum(edges_a.values())
+    total_b = sum(edges_b.values())
+    denom = min(total_a, total_b)
+    if denom <= 0:
+        return 0.0
+    shared = sum(
+        min(edges_a[key], edges_b[key])
+        for key in edges_a.keys() & edges_b.keys()
+    )
+    return min(1.0, shared / denom)
+
+
+def _is_generic_road_name(name):
+    cleaned = str(name or "").strip().lower()
+    return (
+        not cleaned
+        or cleaned in GENERIC_ROAD_NAMES
+        or cleaned.startswith("unnamed")
+    )
+
+
+def _pick_distinguishing_road_name(road_lengths, primary_road_lengths=None, fallback_name=None):
+    """Choose the most informative named road for a route card label (e.g. 'Rizal Street')."""
+    safe_fallback = None if _is_generic_road_name(fallback_name) else fallback_name
+    if not isinstance(road_lengths, dict) or not road_lengths:
+        return safe_fallback
+
+    named = [
+        (name, meters)
+        for name, meters in road_lengths.items()
+        if not _is_generic_road_name(name) and meters > 0
+    ]
+    if not named:
+        return safe_fallback
+
+    if isinstance(primary_road_lengths, dict) and primary_road_lengths:
+        # Prefer named streets unique to this alternative or substantially longer here than on primary
+        distinct_named = [
+            (name, meters)
+            for name, meters in named
+            if primary_road_lengths.get(name, 0.0) <= 0.0
+            or meters >= primary_road_lengths.get(name, 0.0) * 1.8
+        ]
+        if distinct_named:
+            distinct_named.sort(key=lambda item: item[1], reverse=True)
+            return distinct_named[0][0]
+
+    named.sort(key=lambda item: item[1], reverse=True)
+    return named[0][0]
+
+
+def _build_snapped_graph(G_base, u_snap, u_sub, t_snap, t_sub, valid_heading=None):
+    """Copy G_base and splice temporary split edges for start and target snapped positions."""
+    G = G_base.copy()
+
+    # Case 1: Both snap to the EXACT same road sub-segment
+    if u_sub is not None and t_sub is not None and u_sub is t_sub:
+        u_node, v_node = u_sub["u"], u_sub["v"]
+        if G.has_edge(u_node, v_node):
+            G.remove_edge(u_node, v_node)
+
+        sub_line = u_sub["sub_line"]
+        p_u = sub_line.project(Point(u_snap[1], u_snap[0]))
+        p_t = sub_line.project(Point(t_snap[1], t_snap[0]))
+
+        pts = sorted([(p_u, u_snap), (p_t, t_snap)], key=lambda x: x[0])
+        first_pt, second_pt = pts[0][1], pts[1][1]
+
+        def add_split_edge(n1, n2):
+            if n1 != n2:
+                if n1 in (u_node, v_node) and not G_base.has_node(n1):
+                    return
+                if n2 in (u_node, v_node) and not G_base.has_node(n2):
+                    return
+                d = haversine(n1[0], n1[1], n2[0], n2[1])
+                w = d * (u_sub["base_weight"] or 1.0)
+                G.add_edge(
+                    n1,
+                    n2,
+                    weight=w,
+                    length_km=d,
+                    base_weight=u_sub["base_weight"] or 1.0,
+                    in_hazard_zone=bool(u_sub.get("in_hazard_zone")),
+                    road_name=u_sub.get("road_name") or "Road",
+                    seg_id=u_sub.get("seg_id"),
+                    is_closed=False,
+                )
+
+        add_split_edge(u_node, first_pt)
+        add_split_edge(first_pt, second_pt)
+        add_split_edge(second_pt, v_node)
+        return G
+
+    # Case 2: Start and target are on different sub-segments
+    for is_start, snap_pt, sub in [(True, u_snap, u_sub), (False, t_snap, t_sub)]:
+        if sub is not None and snap_pt != sub["u"] and snap_pt != sub["v"]:
+            u_node, v_node = sub["u"], sub["v"]
+            if G.has_edge(u_node, v_node):
+                G.remove_edge(u_node, v_node)
+
+            d1 = haversine(u_node[0], u_node[1], snap_pt[0], snap_pt[1])
+            w1 = d1 * (sub["base_weight"] or 1.0)
+
+            d2 = haversine(snap_pt[0], snap_pt[1], v_node[0], v_node[1])
+            w2 = d2 * (sub["base_weight"] or 1.0)
+
+            if is_start and valid_heading is not None:
+                bearing_to_u = calculate_bearing(snap_pt[0], snap_pt[1], u_node[0], u_node[1])
+                bearing_to_v = calculate_bearing(snap_pt[0], snap_pt[1], v_node[0], v_node[1])
+                if smallest_angle_diff(valid_heading, bearing_to_u) > 110.0:
+                    w1 += 0.06
+                if smallest_angle_diff(valid_heading, bearing_to_v) > 110.0:
+                    w2 += 0.06
+
+            common_attrs = {
+                "base_weight": sub["base_weight"] or 1.0,
+                "in_hazard_zone": bool(sub.get("in_hazard_zone")),
+                "road_name": sub.get("road_name") or "Road",
+                "seg_id": sub.get("seg_id"),
+                "is_closed": False,
+            }
+            if G_base.has_node(u_node):
+                G.add_edge(u_node, snap_pt, weight=w1, length_km=d1, **common_attrs)
+            if G_base.has_node(v_node):
+                G.add_edge(snap_pt, v_node, weight=w2, length_km=d2, **common_attrs)
+
+    return G
+
+
+def _summarize_graph_path(G, path, start_lat, start_lng, target_lat, target_lng, u_snap, t_snap, u_dist, t_dist):
+    """Build route metrics, road-name breakdown, and hazard-zone metadata from a graph path."""
+    road_km = 0.0
+    hazard_km = 0.0
+    road_lengths = {}
+    edge_lengths = {}
+
+    for i in range(len(path) - 1):
+        n1, n2 = path[i], path[i + 1]
+        edge_data = G.get_edge_data(n1, n2) or {}
+        seg_km = float(
+            edge_data.get(
+                "length_km",
+                haversine(n1[0], n1[1], n2[0], n2[1]),
+            )
+        )
+        seg_m = seg_km * 1000.0
+        road_km += seg_km
+        if edge_data.get("in_hazard_zone"):
+            hazard_km += seg_km
+        rname = str(edge_data.get("road_name") or "").strip()
+        if rname:
+            road_lengths[rname] = road_lengths.get(rname, 0.0) + seg_m
+        edge_key = _canonical_edge_key(n1, n2)
+        edge_lengths[edge_key] = edge_lengths.get(edge_key, 0.0) + seg_m
+
+    road_distance_m = road_km * 1000.0
+    hazard_distance_m = round(hazard_km * 1000.0, 1)
+    start_leg = [[start_lat, start_lng], [u_snap[0], u_snap[1]]]
+    final_leg = [[t_snap[0], t_snap[1]], [target_lat, target_lng]]
+    total_distance_m = road_distance_m + u_dist + t_dist
+    road_coordinates = [[pt[0], pt[1]] for pt in path]
+
+    return {
+        "road_coordinates": road_coordinates,
+        "start_leg": start_leg,
+        "final_leg": final_leg,
+        "road_distance_meters": round(road_distance_m, 1),
+        "start_offset_meters": round(u_dist, 1),
+        "target_offset_meters": round(t_dist, 1),
+        "total_distance_meters": round(total_distance_m, 1),
+        "total_distance_km": round(total_distance_m / 1000.0, 2),
+        "start_snapped_location": [u_snap[0], u_snap[1]],
+        "target_snapped_location": [t_snap[0], t_snap[1]],
+        "passes_hazard_zone": hazard_distance_m > 0.0,
+        "hazard_distance_meters": hazard_distance_m,
+        "_road_lengths": road_lengths,
+        "_edge_lengths": edge_lengths,
+    }
+
+
 def calculate_route_with_edge_snapping(
     start_lat, start_lng, target_lat, target_lng, heading=None, start_snap=None
 ):
@@ -611,109 +832,270 @@ def calculate_route_with_edge_snapping(
             f"Point disconnected from main road network: start_connected={u_connected}, target_connected={t_connected}"
         )
 
-    # Work on a copy of the graph to insert temporary split nodes
-    G = G_base.copy()
-
-    # Case 1: Both snap to the EXACT same road sub-segment
-    if u_sub is not None and t_sub is not None and u_sub is t_sub:
-        u_node, v_node = u_sub["u"], u_sub["v"]
-        if G.has_edge(u_node, v_node):
-            G.remove_edge(u_node, v_node)
-
-        # Order u_snap and t_snap along the sub_line
-        sub_line = u_sub["sub_line"]
-        p_u = sub_line.project(Point(u_snap[1], u_snap[0]))
-        p_t = sub_line.project(Point(t_snap[1], t_snap[0]))
-
-        pts = sorted([(p_u, u_snap), (p_t, t_snap)], key=lambda x: x[0])
-        first_pt, second_pt = pts[0][1], pts[1][1]
-
-        def add_split_edge(n1, n2):
-            if n1 != n2:
-                # Never reconnect to absent graph nodes.
-                if n1 in (u_node, v_node) and not G_base.has_node(n1):
-                    return
-                if n2 in (u_node, v_node) and not G_base.has_node(n2):
-                    return
-                d = haversine(n1[0], n1[1], n2[0], n2[1])
-                w = d * (u_sub["base_weight"] or 1.0)
-                G.add_edge(n1, n2, weight=w, length_km=d, is_closed=False)
-
-        add_split_edge(u_node, first_pt)
-        add_split_edge(first_pt, second_pt)
-        add_split_edge(second_pt, v_node)
-
-    else:
-        # Case 2: Start and target are on different sub-segments
-        for is_start, snap_pt, sub in [(True, u_snap, u_sub), (False, t_snap, t_sub)]:
-            if sub is not None and snap_pt != sub["u"] and snap_pt != sub["v"]:
-                u_node, v_node = sub["u"], sub["v"]
-                if G.has_edge(u_node, v_node):
-                    G.remove_edge(u_node, v_node)
-
-                d1 = haversine(u_node[0], u_node[1], snap_pt[0], snap_pt[1])
-                w1 = d1 * (sub["base_weight"] or 1.0)
-
-                d2 = haversine(snap_pt[0], snap_pt[1], v_node[0], v_node[1])
-                w2 = d2 * (sub["base_weight"] or 1.0)
-
-                # If user heading is known on the start segment, penalize immediate U-turns behind user
-                if is_start and valid_heading is not None:
-                    bearing_to_u = calculate_bearing(snap_pt[0], snap_pt[1], u_node[0], u_node[1])
-                    bearing_to_v = calculate_bearing(snap_pt[0], snap_pt[1], v_node[0], v_node[1])
-                    if smallest_angle_diff(valid_heading, bearing_to_u) > 110.0:
-                        w1 += 0.06
-                    if smallest_angle_diff(valid_heading, bearing_to_v) > 110.0:
-                        w2 += 0.06
-
-                # Only connect to u_node/v_node if they exist in G_base (not impassable)
-                if G_base.has_node(u_node):
-                    G.add_edge(u_node, snap_pt, weight=w1, length_km=d1, is_closed=False)
-                if G_base.has_node(v_node):
-                    G.add_edge(snap_pt, v_node, weight=w2, length_km=d2, is_closed=False)
+    G = _build_snapped_graph(G_base, u_snap, u_sub, t_snap, t_sub, valid_heading=valid_heading)
 
     path = None
-    road_km = 0.0
-
     if G.has_node(u_snap) and G.has_node(t_snap):
         try:
             path = nx.dijkstra_path(G, u_snap, t_snap, weight="weight")
-            road_km = sum(
-                float(
-                    (G.get_edge_data(path[i], path[i + 1]) or {}).get(
-                        "length_km",
-                        haversine(path[i][0], path[i][1], path[i + 1][0], path[i + 1][1]),
-                    )
-                )
-                for i in range(len(path) - 1)
-            )
         except (nx.NetworkXNoPath, nx.NodeNotFound):
             path = None
 
-    # If no route exists without going through a blocked road, do not route through blocked roads
     if path is None:
         return None
 
-    road_distance_m = road_km * 1000.0
-    start_leg = [[start_lat, start_lng], [u_snap[0], u_snap[1]]]
-    final_leg = [[t_snap[0], t_snap[1]], [target_lat, target_lng]]
-    total_distance_m = road_distance_m + u_dist + t_dist
+    return _summarize_graph_path(
+        G, path, start_lat, start_lng, target_lat, target_lng, u_snap, t_snap, u_dist, t_dist
+    )
 
-    # Format road path as [[lat, lng], ...]
-    road_coordinates = [[pt[0], pt[1]] for pt in path]
 
-    return {
-        "road_coordinates": road_coordinates,
-        "start_leg": start_leg,
-        "final_leg": final_leg,
-        "road_distance_meters": round(road_distance_m, 1),
-        "start_offset_meters": round(u_dist, 1),
-        "target_offset_meters": round(t_dist, 1),
-        "total_distance_meters": round(total_distance_m, 1),
-        "total_distance_km": round(total_distance_m / 1000.0, 2),
-        "start_snapped_location": [u_snap[0], u_snap[1]],
-        "target_snapped_location": [t_snap[0], t_snap[1]],
-    }
+def calculate_alternative_routes_with_edge_snapping(
+    start_lat,
+    start_lng,
+    target_lat,
+    target_lng,
+    primary_route=None,
+    heading=None,
+    start_snap=None,
+    max_alternatives=MAX_ALTERNATIVE_ROUTES,
+):
+    """
+    Generates up to `max_alternatives` distinct, safe walking routes between start and target
+    using iterative edge-weight penalization on the open road graph.
+    Closed roads are excluded from the graph, so alternatives never cross blocked roads.
+    """
+    if max_alternatives <= 0:
+        return []
+
+    net = get_road_network()
+    G_base = net["graph"]
+    if G_base.number_of_nodes() == 0:
+        return []
+
+    valid_heading = (
+        float(heading) % 360.0
+        if heading is not None and isinstance(heading, (int, float)) and math.isfinite(heading)
+        else None
+    )
+
+    if start_snap is not None:
+        u_snap, u_dist, u_sub, _ = start_snap
+    else:
+        start_access = assess_user_start_access(start_lat, start_lng, heading=valid_heading)
+        if start_access["trapped"] or start_access["snap"] is None:
+            return []
+        u_snap, u_dist, u_sub, _ = start_access["snap"]
+
+    t_snap, t_dist, t_sub, _ = snap_point_to_road(
+        target_lat, target_lng, snap_to_intersection=False
+    )
+
+    G = _build_snapped_graph(G_base, u_snap, u_sub, t_snap, t_sub, valid_heading=valid_heading)
+    if not (G.has_node(u_snap) and G.has_node(t_snap)):
+        return []
+
+    if primary_route is None:
+        try:
+            primary_path = nx.dijkstra_path(G, u_snap, t_snap, weight="weight")
+        except (nx.NetworkXNoPath, nx.NodeNotFound):
+            return []
+        primary_route = _summarize_graph_path(
+            G, primary_path, start_lat, start_lng, target_lat, target_lng, u_snap, t_snap, u_dist, t_dist
+        )
+
+    primary_total = float(primary_route.get("total_distance_meters") or 0.0)
+    max_allowed_m = max(
+        primary_total * MAX_ALTERNATIVE_DETOUR_MULTIPLIER,
+        primary_total + MAX_ALTERNATIVE_DETOUR_ADD_METERS,
+    )
+
+    accepted = [primary_route]
+    alternatives = []
+    penalized_edges = set(_extract_route_edge_lengths(primary_route).keys())
+
+    for penalty_factor in ALTERNATIVE_PENALTY_FACTORS:
+        if len(alternatives) >= max_alternatives:
+            break
+
+        def _penalized_weight(n1, n2, data, factor=penalty_factor, penalized=penalized_edges):
+            base_w = float(data.get("weight", 1.0))
+            if _canonical_edge_key(n1, n2) in penalized:
+                return base_w * factor
+            return base_w
+
+        try:
+            cand_path = nx.dijkstra_path(G, u_snap, t_snap, weight=_penalized_weight)
+        except (nx.NetworkXNoPath, nx.NodeNotFound):
+            break
+
+        cand_route = _summarize_graph_path(
+            G, cand_path, start_lat, start_lng, target_lat, target_lng, u_snap, t_snap, u_dist, t_dist
+        )
+
+        # Always add candidate's edges to the penalized set for subsequent passes so the next pass
+        # explores even further corridors if this one overlapped too much.
+        cand_edges = set(_extract_route_edge_lengths(cand_route).keys())
+
+        if cand_route["total_distance_meters"] > max_allowed_m:
+            penalized_edges = penalized_edges | cand_edges
+            continue
+
+        too_similar = any(
+            _route_overlap_ratio(cand_route, prev) > MAX_ROUTE_OVERLAP_RATIO
+            for prev in accepted
+        )
+        penalized_edges = penalized_edges | cand_edges
+        if too_similar:
+            continue
+
+        accepted.append(cand_route)
+        alternatives.append(cand_route)
+
+    return alternatives
+
+
+def build_route_options(
+    primary_entrance,
+    all_entrance_candidates,
+    start_lat,
+    start_lng,
+    heading=None,
+    start_snap=None,
+    max_alternatives=MAX_ALTERNATIVE_ROUTES,
+):
+    """
+    Build the ordered `route_options` array (Recommended + up to 2 distinct Alternatives)
+    combining penalized-edge road alternatives and distinct entrances on the same center.
+    """
+    primary_route = primary_entrance["route"]
+    primary_total = float(primary_route["total_distance_meters"])
+    primary_est_min = max(1, math.ceil((primary_total / 1000.0 / 5.0) * 60))
+    primary_roads = primary_route.get("_road_lengths") or {}
+    max_allowed_m = max(
+        primary_total * MAX_ALTERNATIVE_DETOUR_MULTIPLIER,
+        primary_total + MAX_ALTERNATIVE_DETOUR_ADD_METERS,
+    )
+
+    def _entrance_payload(ent):
+        return {
+            key: ent[key]
+            for key in (
+                "index",
+                "name",
+                "latitude",
+                "longitude",
+                "snap_distance_meters",
+                "nearest_road",
+            )
+            if key in ent
+        }
+
+    # 1. Collect penalized-edge alternatives targeting the primary entrance
+    raw_candidates = []
+    same_ent_alts = calculate_alternative_routes_with_edge_snapping(
+        start_lat,
+        start_lng,
+        primary_entrance["latitude"],
+        primary_entrance["longitude"],
+        primary_route=primary_route,
+        heading=heading,
+        start_snap=start_snap,
+        max_alternatives=max_alternatives + 1,
+    )
+    for alt_route in same_ent_alts:
+        raw_candidates.append({
+            "entrance": primary_entrance,
+            "route": alt_route,
+        })
+
+    # 2. Also include distinct approaches to other valid entrances of the same evacuation center
+    for ent in all_entrance_candidates or []:
+        if ent.get("index") == primary_entrance.get("index"):
+            continue
+        ent_route = ent.get("route")
+        if not ent_route:
+            continue
+        if float(ent_route.get("total_distance_meters") or 0.0) <= max_allowed_m:
+            raw_candidates.append({
+                "entrance": ent,
+                "route": ent_route,
+            })
+
+    # Rank alternatives: if primary passes a hazard zone, prefer hazard-free alternatives first,
+    # then sort by shortest walking distance.
+    primary_has_hazard = bool(primary_route.get("passes_hazard_zone"))
+    raw_candidates.sort(
+        key=lambda item: (
+            1 if (primary_has_hazard and item["route"].get("passes_hazard_zone")) else 0,
+            float(item["route"].get("total_distance_meters") or 0.0),
+        )
+    )
+
+    accepted_routes = [primary_route]
+    chosen_alternatives = []
+    for cand in raw_candidates:
+        if len(chosen_alternatives) >= max_alternatives:
+            break
+        cand_route = cand["route"]
+        if float(cand_route.get("total_distance_meters") or 0.0) > max_allowed_m:
+            continue
+        if any(
+            _route_overlap_ratio(cand_route, prev) > MAX_ROUTE_OVERLAP_RATIO
+            for prev in accepted_routes
+        ):
+            continue
+        accepted_routes.append(cand_route)
+        chosen_alternatives.append(cand)
+
+    def _serialize_option(opt_id, label, ent, r_dict, is_primary=False):
+        total_m = round(float(r_dict["total_distance_meters"]), 1)
+        est_min = max(1, math.ceil((total_m / 1000.0 / 5.0) * 60))
+        road_lengths = r_dict.get("_road_lengths") or {}
+        fallback_via = (
+            ent.get("nearest_road")
+            if not _is_generic_road_name(ent.get("nearest_road"))
+            else ent.get("name")
+        )
+        via_road = _pick_distinguishing_road_name(
+            road_lengths,
+            primary_road_lengths=None if is_primary else primary_roads,
+            fallback_name=fallback_via,
+        )
+        return {
+            "id": opt_id,
+            "label": label,
+            "is_primary": is_primary,
+            "via_road": via_road,
+            "chosen_entrance": _entrance_payload(ent),
+            "distance_km": r_dict["total_distance_km"],
+            "walking_distance_meters": total_m,
+            "walking_duration_seconds": math.ceil(total_m / 1.38),
+            "estimated_time_min": est_min,
+            "delta_distance_meters": 0 if is_primary else int(round(total_m - primary_total)),
+            "delta_time_min": 0 if is_primary else int(est_min - primary_est_min),
+            "passes_hazard_zone": bool(r_dict.get("passes_hazard_zone")),
+            "hazard_distance_meters": round(float(r_dict.get("hazard_distance_meters") or 0.0), 1),
+            "route": r_dict["road_coordinates"],
+            "start_leg": r_dict["start_leg"],
+            "final_leg": r_dict["final_leg"],
+            "start_snapped_location": r_dict["start_snapped_location"],
+            "target_snapped_location": r_dict["target_snapped_location"],
+        }
+
+    options = [
+        _serialize_option("primary", "Recommended", primary_entrance, primary_route, is_primary=True)
+    ]
+    for idx, alt in enumerate(chosen_alternatives, start=1):
+        options.append(
+            _serialize_option(
+                f"alt-{idx}",
+                f"Alternative {idx}",
+                alt["entrance"],
+                alt["route"],
+                is_primary=False,
+            )
+        )
+    return options
 
 
 def _route_to_entrance_from_existing_path(
@@ -1032,6 +1414,7 @@ def find_best_evacuation_route(user_lat, user_lng, center_id=None, heading=None)
     route_centers = centers
     alternative_reason = "Next closest safe center by walking distance."
     center_candidates = []
+    entrances_by_center_id = {}
     capacity_by_center = get_centers_free_capacity(route_centers)
 
     start_access = assess_user_start_access(user_lat, user_lng, heading=heading)
@@ -1200,7 +1583,13 @@ def find_best_evacuation_route(user_lat, user_lng, center_id=None, heading=None)
                 "final_leg": route_res["final_leg"],
                 "start_snapped_location": route_res["start_snapped_location"],
                 "target_snapped_location": route_res["target_snapped_location"],
+                "passes_hazard_zone": bool(route_res.get("passes_hazard_zone")),
+                "hazard_distance_meters": round(float(route_res.get("hazard_distance_meters") or 0.0), 1),
             }
+            entrances_by_center_id[center.id] = (
+                best_entrance,
+                list(best_route_by_entrance.values()),
+            )
 
         if center_best_result is not None:
             center_candidates.append(center_best_result)
@@ -1280,6 +1669,7 @@ def find_best_evacuation_route(user_lat, user_lng, center_id=None, heading=None)
             "assigned_center": center_info if center_id is not None else None,
             "message": trapped_message if is_trapped else "No safe evacuation center with available spaces can be reached.",
             "route": [],
+            "route_options": [],
             "distance_km": None,
             "estimated_time_min": None,
         }
@@ -1310,6 +1700,25 @@ def find_best_evacuation_route(user_lat, user_lng, center_id=None, heading=None)
     best_result["alternative_center"] = _alternative_route_summary(
         alternative_result, alternative_reason
     )
+
+    winning_center_id = best_result["evacuation_center"]["id"]
+    winning_entrances = entrances_by_center_id.get(winning_center_id)
+    if winning_entrances:
+        best_ent, all_ent_candidates = winning_entrances
+        best_result["route_options"] = build_route_options(
+            best_ent,
+            all_ent_candidates,
+            user_lat,
+            user_lng,
+            heading=heading,
+            start_snap=start_snap,
+            max_alternatives=MAX_ALTERNATIVE_ROUTES,
+        )
+        if best_result["route_options"]:
+            best_result["via_road"] = best_result["route_options"][0].get("via_road")
+    else:
+        best_result["route_options"] = []
+
     return best_result, None
 
 

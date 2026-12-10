@@ -445,6 +445,46 @@ export const api = {
     });
   },
 
+  // -------------------------------------------------------
+  // RESIDENT FEEDBACK & NEEDS
+  // -------------------------------------------------------
+
+  submitResidentFeedback: (payload) =>
+    request("/api/resident-feedback", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  getMyResidentFeedback: () => request("/api/resident-feedback/mine"),
+
+  getResidentFeedback: (filters = {}) => {
+    const params = new URLSearchParams();
+    Object.entries(filters || {}).forEach(([key, value]) => {
+      if (value !== undefined && value !== null && value !== "" && value !== "all") {
+        params.set(key, value);
+      }
+    });
+    const qs = params.toString();
+    return request(`/api/resident-feedback${qs ? `?${qs}` : ""}`);
+  },
+
+  updateResidentFeedback: (id, payload) =>
+    request(`/api/resident-feedback/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+
+  exportResidentFeedback: (filters = {}) => {
+    const params = new URLSearchParams();
+    Object.entries(filters || {}).forEach(([key, value]) => {
+      if (value !== undefined && value !== null && value !== "" && value !== "all") {
+        params.set(key, value);
+      }
+    });
+    const qs = params.toString();
+    return requestFile(`/api/resident-feedback/export${qs ? `?${qs}` : ""}`);
+  },
+
 
   // -------------------------------------------------------
   // HAZARD ZONES

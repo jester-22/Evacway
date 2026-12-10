@@ -1701,14 +1701,47 @@
   }
 
   .rq-table-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr) auto;
     min-width: 0;
-    gap: 10px;
+    column-gap: 10px;
+    row-gap: 8px;
+    align-items: start;
   }
 
   .rq-table-row,
   .rq-table-grid.rq-skel-row {
     padding: 14px 16px;
+  }
+
+  .rq-table-row .rq-requester-cell {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .rq-table-row .rq-status-cell {
+    grid-column: 2;
+    grid-row: 1;
+    justify-self: end;
+    align-items: flex-end;
+    text-align: right;
+  }
+
+  .rq-table-row .rq-status-pill-row {
+    justify-content: flex-end;
+    flex-wrap: wrap;
+  }
+
+  .rq-table-row .rq-location-cell {
+    grid-column: 1;
+    grid-row: 2;
+    align-self: center;
+  }
+
+  .rq-table-row .rq-time-cell {
+    grid-column: 2;
+    grid-row: 2;
+    justify-self: end;
+    align-self: center;
   }
 
   .rq-chevron-cell {

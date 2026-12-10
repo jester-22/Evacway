@@ -1,4 +1,5 @@
 export const REGISTRATIONS_UPDATED_EVENT = "evacway:registrations-updated";
+export const FEEDBACK_UPDATED_EVENT = "evacway:feedback-updated";
 
 const FALLBACK_COOLDOWN_MS = 1500;
 const MAX_TRACKED_IDS = 500;
@@ -49,6 +50,10 @@ export function getNotificationDomain(notification) {
     eventType.includes("registration")
   ) {
     return "registration";
+  }
+
+  if (resourceType === "resident_feedback" || eventType.includes("feedback")) {
+    return "feedback";
   }
 
   return null;
@@ -141,6 +146,21 @@ export function syncNotificationsToQueries(
           typeof CustomEvent === "function"
             ? new CustomEvent(REGISTRATIONS_UPDATED_EVENT)
             : { type: REGISTRATIONS_UPDATED_EVENT };
+        eventTarget.dispatchEvent(event);
+      } catch {
+        // Ignore event dispatch failures in restricted environments
+      }
+    }
+  }
+
+  if (domainsToSync.has("feedback")) {
+    invalidateActive(["resident-feedback"]);
+    if (eventTarget && typeof eventTarget.dispatchEvent === "function") {
+      try {
+        const event =
+          typeof CustomEvent === "function"
+            ? new CustomEvent(FEEDBACK_UPDATED_EVENT)
+            : { type: FEEDBACK_UPDATED_EVENT };
         eventTarget.dispatchEvent(event);
       } catch {
         // Ignore event dispatch failures in restricted environments

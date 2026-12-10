@@ -2360,6 +2360,83 @@ class NonRegisteredEvacuee(BaseModel):
 
 
 # ---------------------------------------------------------
+# RESIDENT FEEDBACK & NEEDS
+# ---------------------------------------------------------
+class ResidentFeedback(BaseModel):
+    __tablename__ = 'resident_feedback'
+
+    __table_args__ = (
+        db.CheckConstraint(
+            "category IN ('need_request', 'facility_condition', 'safety_accessibility', 'experience')",
+            name='ck_resident_feedback_category',
+        ),
+        db.CheckConstraint(
+            "status IN ('new', 'reviewed', 'addressed')",
+            name='ck_resident_feedback_status',
+        ),
+        db.CheckConstraint(
+            'rating IS NULL OR (rating >= 1 AND rating <= 5)',
+            name='ck_resident_feedback_rating',
+        ),
+        db.Index('ix_resident_feedback_status_created', 'status', 'created_at'),
+    )
+
+    id = db.Column(db.Integer, primary_key=True)
+    resident_account_id = db.Column(
+        db.Integer,
+        db.ForeignKey('resident_accounts.id', ondelete='CASCADE'),
+        nullable=False,
+        index=True,
+    )
+    resident_id = db.Column(
+        db.Integer,
+        db.ForeignKey('residents.id', ondelete='SET NULL'),
+        nullable=True,
+        index=True,
+    )
+    evacuation_center_id = db.Column(
+        db.Integer,
+        db.ForeignKey('evacuation_centers.id', ondelete='SET NULL'),
+        nullable=True,
+        index=True,
+    )
+    building_id = db.Column(
+        db.Integer,
+        db.ForeignKey('evacuation_center_buildings.id', ondelete='SET NULL'),
+        nullable=True,
+        index=True,
+    )
+    room_id = db.Column(
+        db.Integer,
+        db.ForeignKey('evacuation_center_rooms.id', ondelete='SET NULL'),
+        nullable=True,
+        index=True,
+    )
+    barangay_name = db.Column(db.String(120), nullable=True)
+    category = db.Column(db.String(40), nullable=False, default='need_request', index=True)
+    needs = db.Column(db.JSON, nullable=False, default=list)
+    rating = db.Column(db.Integer, nullable=True)
+    message = db.Column(db.Text, nullable=False)
+    status = db.Column(db.String(20), nullable=False, default='new', server_default='new', index=True)
+    staff_response = db.Column(db.Text, nullable=True)
+    handled_by_user_id = db.Column(
+        db.Integer,
+        db.ForeignKey('users.id', ondelete='SET NULL'),
+        nullable=True,
+    )
+    handled_at = db.Column(db.DateTime, nullable=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=utc_now, index=True)
+    updated_at = db.Column(db.DateTime, nullable=False, default=utc_now, onupdate=utc_now)
+
+    resident_account = db.relationship('ResidentAccount', foreign_keys=[resident_account_id])
+    resident = db.relationship('Resident', foreign_keys=[resident_id])
+    evacuation_center = db.relationship('EvacuationCenter', foreign_keys=[evacuation_center_id])
+    building = db.relationship('EvacuationCenterBuilding', foreign_keys=[building_id])
+    room = db.relationship('EvacuationCenterRoom', foreign_keys=[room_id])
+    handled_by = db.relationship('User', foreign_keys=[handled_by_user_id])
+
+
+# ---------------------------------------------------------
 # SHARED UPLOADED FILES (HAZARD & RESCUE PHOTOS)
 # ---------------------------------------------------------
 class UploadedFile(BaseModel):

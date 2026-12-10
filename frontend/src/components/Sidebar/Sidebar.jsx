@@ -18,13 +18,17 @@ import {
   faChevronDown,
   faMap,
   faUserCheck,
+  faCommentDots,
 } from "@fortawesome/free-solid-svg-icons";
 
 import "./Sidebar.css";
 import NotificationCenter from "./NotificationCenter";
 import { useAuth } from "../../context/AuthContext";
 import { api } from "../../services/api";
-import { REGISTRATIONS_UPDATED_EVENT } from "../../utils/notificationSync";
+import {
+  FEEDBACK_UPDATED_EVENT,
+  REGISTRATIONS_UPDATED_EVENT,
+} from "../../utils/notificationSync";
 
 const NAV_SECTIONS = [
   {
@@ -77,6 +81,12 @@ const NAV_SECTIONS = [
         icon: faUserCheck,
         roles: ["admin", "lgu_personnel"],
       },
+      {
+        key: "feedback",
+        label: "Resident Feedback",
+        icon: faCommentDots,
+        roles: ["admin", "lgu_personnel"],
+      },
     ],
   },
   {
@@ -123,6 +133,7 @@ function Sidebar({
   const { updateUser } = useAuth();
   const navigate = useNavigate();
   const [pendingRegistrationCount, setPendingRegistrationCount] = useState(0);
+  const [newFeedbackCount, setNewFeedbackCount] = useState(0);
   const [loggingOut, setLoggingOut] = useState(false);
   const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
   const [logoutError, setLogoutError] = useState("");
@@ -185,13 +196,27 @@ function Sidebar({
         if (active) setPendingRegistrationCount(0);
       }
     };
+    const refreshFeedbackCount = async () => {
+      try {
+        const result = await api.getResidentFeedback({ status: "new" });
+        if (active) setNewFeedbackCount(result?.counts?.new || 0);
+      } catch {
+        if (active) setNewFeedbackCount(0);
+      }
+    };
     refreshPendingCount();
-    const interval = window.setInterval(refreshPendingCount, 15000);
+    refreshFeedbackCount();
+    const interval = window.setInterval(() => {
+      refreshPendingCount();
+      refreshFeedbackCount();
+    }, 15000);
     window.addEventListener(REGISTRATIONS_UPDATED_EVENT, refreshPendingCount);
+    window.addEventListener(FEEDBACK_UPDATED_EVENT, refreshFeedbackCount);
     return () => {
       active = false;
       window.clearInterval(interval);
       window.removeEventListener(REGISTRATIONS_UPDATED_EVENT, refreshPendingCount);
+      window.removeEventListener(FEEDBACK_UPDATED_EVENT, refreshFeedbackCount);
     };
   }, [role, tab]);
 
@@ -657,9 +682,18 @@ function Sidebar({
                 {section.items.map((item) => {
                   const isCentersTab = item.key === "centers";
                   const isRegistrationsTab = item.key === "registrations";
-                  const badgeCount = isRegistrationsTab ? pendingRegistrationCount : unmappedCentersCount;
-                  const showBadge = (isCentersTab || isRegistrationsTab) && badgeCount > 0;
-                  const badgeDescription = isRegistrationsTab ? `${badgeCount} pending registrations` : `${badgeCount} unmapped`;
+                  const isFeedbackTab = item.key === "feedback";
+                  const badgeCount = isRegistrationsTab
+                    ? pendingRegistrationCount
+                    : isFeedbackTab
+                      ? newFeedbackCount
+                      : unmappedCentersCount;
+                  const showBadge = (isCentersTab || isRegistrationsTab || isFeedbackTab) && badgeCount > 0;
+                  const badgeDescription = isRegistrationsTab
+                    ? `${badgeCount} pending registrations`
+                    : isFeedbackTab
+                      ? `${badgeCount} new feedback`
+                      : `${badgeCount} unmapped`;
                   return (
                     <button
                       key={item.key}
@@ -765,9 +799,18 @@ function Sidebar({
                 {section.items.map((item) => {
                   const isCentersTab = item.key === "centers";
                   const isRegistrationsTab = item.key === "registrations";
-                  const badgeCount = isRegistrationsTab ? pendingRegistrationCount : unmappedCentersCount;
-                  const showBadge = (isCentersTab || isRegistrationsTab) && badgeCount > 0;
-                  const badgeDescription = isRegistrationsTab ? `${badgeCount} pending registrations` : `${badgeCount} unmapped`;
+                  const isFeedbackTab = item.key === "feedback";
+                  const badgeCount = isRegistrationsTab
+                    ? pendingRegistrationCount
+                    : isFeedbackTab
+                      ? newFeedbackCount
+                      : unmappedCentersCount;
+                  const showBadge = (isCentersTab || isRegistrationsTab || isFeedbackTab) && badgeCount > 0;
+                  const badgeDescription = isRegistrationsTab
+                    ? `${badgeCount} pending registrations`
+                    : isFeedbackTab
+                      ? `${badgeCount} new feedback`
+                      : `${badgeCount} unmapped`;
                   return (
                     <button
                       key={item.key}

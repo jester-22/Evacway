@@ -6,6 +6,7 @@ import {
   faBellSlash,
   faCheck,
   faCircleCheck,
+  faCommentDots,
   faTriangleExclamation,
   faUserPlus,
   faLifeRing,
@@ -97,8 +98,13 @@ export default function NotificationCenter({ onSelect, audience = "staff" }) {
   const allNotifications = notificationsQuery.data?.notifications || [];
   const notifications = isResidentAudience
     ? allNotifications.filter((item) => (
-      item.resource_type === "evacuation_operation" &&
-      ["evacuation_opened", "evacuation_extended", "evacuation_closed"].includes(item.event_type)
+      (
+        item.resource_type === "evacuation_operation" &&
+        ["evacuation_opened", "evacuation_extended", "evacuation_closed"].includes(item.event_type)
+      ) || (
+        item.resource_type === "resident_feedback" &&
+        item.event_type === "feedback_updated"
+      )
     ))
     : allNotifications;
   const unreadCount = isResidentAudience
@@ -814,6 +820,9 @@ export default function NotificationCenter({ onSelect, audience = "staff" }) {
     }
     if (notification.resource_type === "hazard_report") {
       return <FontAwesomeIcon icon={faTriangleExclamation} />;
+    }
+    if (notification.resource_type === "resident_feedback") {
+      return <FontAwesomeIcon icon={faCommentDots} />;
     }
     return <FontAwesomeIcon icon={faCheck} />;
   }

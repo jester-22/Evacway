@@ -153,6 +153,8 @@ def _async_send_staff_push_notifications(app, notif_data):
                     tab = 'reports'
                 elif item['resource_type'] in ('resident_registration', 'resident_account'):
                     tab = 'registrations'
+                elif item['resource_type'] == 'resident_feedback':
+                    tab = 'feedback'
                 else:
                     tab = 'rescue'
 

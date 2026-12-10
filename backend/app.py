@@ -26,6 +26,7 @@ from routes.reference_options import reference_options_bp
 from routes.non_registered_evacuees import nre_bp
 from routes.offline_map import offline_map_bp
 from routes.dashboard import dashboard_bp
+from routes.resident_feedback import resident_feedback_bp
 
 
 app = Flask(__name__)
@@ -209,6 +210,12 @@ with app.app_context():
     except Exception as e:
         app.logger.warning("Could not ensure resident_registration_requests confirmation columns: %s", e)
 
+    try:
+        from migrate_resident_feedback import ensure_resident_feedback_table
+        ensure_resident_feedback_table(db)
+    except Exception as e:
+        app.logger.warning("Could not ensure resident_feedback table: %s", e)
+
 
 # =========================================================
 # BLUEPRINTS
@@ -233,6 +240,7 @@ app.register_blueprint(reference_options_bp)
 app.register_blueprint(nre_bp)
 app.register_blueprint(offline_map_bp)
 app.register_blueprint(dashboard_bp)
+app.register_blueprint(resident_feedback_bp)
 
 
 # =========================================================

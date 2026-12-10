@@ -56,7 +56,9 @@ def list_notifications():
     # Clean up any previously read notifications so they do not take up space
     cleanup = StaffNotification.query.filter(owner_filter, StaffNotification.is_read.is_(True))
     if resident_account:
-        cleanup = cleanup.filter(StaffNotification.resource_type == 'evacuation_operation')
+        cleanup = cleanup.filter(
+            StaffNotification.resource_type.in_(('evacuation_operation', 'resident_feedback'))
+        )
     cleanup.delete(synchronize_session=False)
     db.session.commit()
 
@@ -66,9 +68,19 @@ def list_notifications():
         .order_by(StaffNotification.created_at.desc(), StaffNotification.id.desc())
     )
     if resident_account:
+        from sqlalchemy import and_, or_
+
         notification_query = notification_query.filter(
-            StaffNotification.resource_type == 'evacuation_operation',
-            StaffNotification.event_type.in_(('evacuation_opened', 'evacuation_extended', 'evacuation_closed')),
+            or_(
+                and_(
+                    StaffNotification.resource_type == 'evacuation_operation',
+                    StaffNotification.event_type.in_(('evacuation_opened', 'evacuation_extended', 'evacuation_closed')),
+                ),
+                and_(
+                    StaffNotification.resource_type == 'resident_feedback',
+                    StaffNotification.event_type == 'feedback_updated',
+                ),
+            )
         )
     notifications = notification_query.limit(50).all()
     unread_count = len(notifications)
@@ -113,7 +125,7 @@ def mark_notification_read(notification_id):
     ).first()
     if notification:
         if owner_field == 'resident_account_id':
-            if notification.resource_type == 'evacuation_operation':
+            if notification.resource_type in ('evacuation_operation', 'resident_feedback'):
                 db.session.delete(notification)
         else:
             resource_type = notification.resource_type
@@ -137,7 +149,7 @@ def clear_notifications_by_resource():
     data = request.get_json(silent=True) or {}
     resource_type = data.get('resource_type')
     resource_id = data.get('resource_id')
-    if owner_field == 'resident_account_id' and resource_type != 'evacuation_operation':
+    if owner_field == 'resident_account_id' and resource_type not in ('evacuation_operation', 'resident_feedback'):
         return jsonify({'removed': 0})
     if not resource_type or resource_id is None:
         return jsonify({'removed': 0})

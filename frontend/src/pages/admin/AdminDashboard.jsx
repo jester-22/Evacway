@@ -16,8 +16,9 @@ import SystemAndLogs from "../../components/ActivityLogs/SystemAndLogs";
 import RescueRequestManager from "../../components/RescueRequestManager/RescueRequestManager";
 import ResidentRegistrations from "../../components/ResidentRegistrations/ResidentRegistrations";
 import EvacueeCheckIn from "../../components/EvacueeCheckIn/EvacueeCheckIn";
+import ResidentFeedbackManager from "../../components/ResidentFeedback/ResidentFeedbackManager";
 
-const ADMIN_TABS = ["centers", "barangays", "reports", "rescue", "checkin", "registrations", "users", "data-management", "settings"];
+const ADMIN_TABS = ["centers", "barangays", "reports", "rescue", "checkin", "feedback", "registrations", "users", "data-management", "settings"];
 function AdminDashboard() {
   const location = useLocation();
   const searchParams = new URLSearchParams(location.search);
@@ -32,6 +33,7 @@ function AdminDashboard() {
   const resourceIdParam = searchParams.get("resourceId");
   const hazardParam = searchParams.get("hazard");
   const rescueParam = searchParams.get("rescue");
+  const feedbackParam = searchParams.get("feedback");
   const [tab, setTab] = useState(ADMIN_TABS.includes(requestedTab) ? requestedTab : "centers");
   const [focusedReportId, setFocusedReportId] = useState(() => {
     if (!hazardParam) return null;
@@ -44,6 +46,11 @@ function AdminDashboard() {
     return Number.isFinite(parsed) ? parsed : rescueParam;
   });
   const [focusedRegistrationId, setFocusedRegistrationId] = useState(null);
+  const [focusedFeedbackId, setFocusedFeedbackId] = useState(() => {
+    if (!feedbackParam) return null;
+    const parsed = Number(feedbackParam);
+    return Number.isFinite(parsed) ? parsed : feedbackParam;
+  });
   const { user, logout } = useAuth();
   const queryClient = useQueryClient();
   const notificationsQuery = useNotifications({ enabled: Boolean(notificationId) });
@@ -108,6 +115,12 @@ function AdminDashboard() {
   }, [rescueParam]);
 
   useEffect(() => {
+    if (!feedbackParam) return;
+    const parsed = Number(feedbackParam);
+    setFocusedFeedbackId(Number.isFinite(parsed) ? parsed : feedbackParam);
+  }, [feedbackParam]);
+
+  useEffect(() => {
     const focusKey = `${notificationId || ""}:${resourceTypeParam || ""}:${resourceIdParam || ""}`;
     if (!notificationId && !resourceTypeParam && !resourceIdParam) {
       handledNotificationId.current = null;
@@ -141,16 +154,25 @@ function AdminDashboard() {
         setFocusedReportId(resolvedResourceId);
         setFocusedRescueId(null);
         setFocusedRegistrationId(null);
+        setFocusedFeedbackId(null);
         setTab("reports");
       } else if (resolvedResourceType === "resident_registration" || resolvedResourceType === "resident_account") {
         setFocusedRegistrationId(resolvedResourceId);
         setFocusedReportId(null);
         setFocusedRescueId(null);
+        setFocusedFeedbackId(null);
         setTab("registrations");
+      } else if (resolvedResourceType === "resident_feedback") {
+        setFocusedFeedbackId(resolvedResourceId);
+        setFocusedReportId(null);
+        setFocusedRescueId(null);
+        setFocusedRegistrationId(null);
+        setTab("feedback");
       } else {
         setFocusedRescueId(resolvedResourceId);
         setFocusedReportId(null);
         setFocusedRegistrationId(null);
+        setFocusedFeedbackId(null);
         setTab("rescue");
       }
     });
@@ -162,18 +184,28 @@ function AdminDashboard() {
       setFocusedReportId(notification.resource_id);
       setFocusedRescueId(null);
       setFocusedRegistrationId(null);
+      setFocusedFeedbackId(null);
       setTab("reports");
       navigate("/admin?tab=reports", { replace: true });
     } else if (notification.resource_type === "resident_registration" || notification.resource_type === "resident_account") {
       setFocusedRegistrationId(notification.resource_id);
       setFocusedReportId(null);
       setFocusedRescueId(null);
+      setFocusedFeedbackId(null);
       setTab("registrations");
       navigate("/admin?tab=registrations", { replace: true });
+    } else if (notification.resource_type === "resident_feedback") {
+      setFocusedFeedbackId(notification.resource_id);
+      setFocusedReportId(null);
+      setFocusedRescueId(null);
+      setFocusedRegistrationId(null);
+      setTab("feedback");
+      navigate("/admin?tab=feedback", { replace: true });
     } else {
       setFocusedRescueId(notification.resource_id);
       setFocusedReportId(null);
       setFocusedRegistrationId(null);
+      setFocusedFeedbackId(null);
       setTab("rescue");
       navigate("/admin?tab=rescue", { replace: true });
     }
@@ -245,6 +277,10 @@ function AdminDashboard() {
 
         {tab === "checkin" && (
           <EvacueeCheckIn />
+        )}
+
+        {tab === "feedback" && (
+          <ResidentFeedbackManager centers={centers} focusedFeedbackId={focusedFeedbackId} />
         )}
 
         {tab === "registrations" && <ResidentRegistrations focusRegistrationId={focusedRegistrationId} />}

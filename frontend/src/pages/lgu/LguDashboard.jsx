@@ -16,6 +16,9 @@ import RescueRequestManager from "../../components/RescueRequestManager/RescueRe
 import SystemAndLogs from "../../components/ActivityLogs/SystemAndLogs";
 import ResidentRegistrations from "../../components/ResidentRegistrations/ResidentRegistrations";
 import EvacueeCheckIn from "../../components/EvacueeCheckIn/EvacueeCheckIn";
+import ResidentFeedbackManager from "../../components/ResidentFeedback/ResidentFeedbackManager";
+
+const LGU_TABS = ["centers", "barangays", "reports", "rescue", "checkin", "feedback", "registrations", "settings"];
 
 function LguDashboard() {
   const location = useLocation();
@@ -31,7 +34,8 @@ function LguDashboard() {
   const resourceIdParam = searchParams.get("resourceId");
   const hazardParam = searchParams.get("hazard");
   const rescueParam = searchParams.get("rescue");
-  const [tab, setTab] = useState(["centers", "barangays", "reports", "rescue", "checkin", "registrations", "settings"].includes(requestedTab) ? requestedTab : "centers");
+  const feedbackParam = searchParams.get("feedback");
+  const [tab, setTab] = useState(LGU_TABS.includes(requestedTab) ? requestedTab : "centers");
   const [flashNotice, setFlashNotice] = useState(location.state?.flashMessage || "");
   const [focusedReportId, setFocusedReportId] = useState(() => {
     if (!hazardParam) return null;
@@ -44,6 +48,11 @@ function LguDashboard() {
     return Number.isFinite(parsed) ? parsed : rescueParam;
   });
   const [focusedRegistrationId, setFocusedRegistrationId] = useState(null);
+  const [focusedFeedbackId, setFocusedFeedbackId] = useState(() => {
+    if (!feedbackParam) return null;
+    const parsed = Number(feedbackParam);
+    return Number.isFinite(parsed) ? parsed : feedbackParam;
+  });
   const { user, logout } = useAuth();
   const queryClient = useQueryClient();
   const notificationsQuery = useNotifications({ enabled: Boolean(notificationId) });
@@ -93,7 +102,7 @@ function LguDashboard() {
       setFlashNotice("Admins only");
       setTab("centers");
       navigate("/lgu?tab=centers", { replace: true });
-    } else if (requestedTab && ["centers", "barangays", "reports", "rescue", "checkin", "registrations", "settings"].includes(requestedTab)) {
+    } else if (requestedTab && LGU_TABS.includes(requestedTab)) {
       setTab(requestedTab);
     }
   }, [requestedTab, navigate]);
@@ -109,6 +118,12 @@ function LguDashboard() {
     const parsed = Number(rescueParam);
     setFocusedRescueId(Number.isFinite(parsed) ? parsed : rescueParam);
   }, [rescueParam]);
+
+  useEffect(() => {
+    if (!feedbackParam) return;
+    const parsed = Number(feedbackParam);
+    setFocusedFeedbackId(Number.isFinite(parsed) ? parsed : feedbackParam);
+  }, [feedbackParam]);
 
   useEffect(() => {
     const focusKey = `${notificationId || ""}:${resourceTypeParam || ""}:${resourceIdParam || ""}`;
@@ -144,16 +159,25 @@ function LguDashboard() {
         setFocusedReportId(resolvedResourceId);
         setFocusedRescueId(null);
         setFocusedRegistrationId(null);
+        setFocusedFeedbackId(null);
         setTab("reports");
       } else if (resolvedResourceType === "resident_registration" || resolvedResourceType === "resident_account") {
         setFocusedRegistrationId(resolvedResourceId);
         setFocusedReportId(null);
         setFocusedRescueId(null);
+        setFocusedFeedbackId(null);
         setTab("registrations");
+      } else if (resolvedResourceType === "resident_feedback") {
+        setFocusedFeedbackId(resolvedResourceId);
+        setFocusedReportId(null);
+        setFocusedRescueId(null);
+        setFocusedRegistrationId(null);
+        setTab("feedback");
       } else {
         setFocusedRescueId(resolvedResourceId);
         setFocusedReportId(null);
         setFocusedRegistrationId(null);
+        setFocusedFeedbackId(null);
         setTab("rescue");
       }
     });
@@ -165,18 +189,28 @@ function LguDashboard() {
       setFocusedReportId(notification.resource_id);
       setFocusedRescueId(null);
       setFocusedRegistrationId(null);
+      setFocusedFeedbackId(null);
       setTab("reports");
       navigate("/lgu?tab=reports", { replace: true });
     } else if (notification.resource_type === "resident_registration" || notification.resource_type === "resident_account") {
       setFocusedRegistrationId(notification.resource_id);
       setFocusedReportId(null);
       setFocusedRescueId(null);
+      setFocusedFeedbackId(null);
       setTab("registrations");
       navigate("/lgu?tab=registrations", { replace: true });
+    } else if (notification.resource_type === "resident_feedback") {
+      setFocusedFeedbackId(notification.resource_id);
+      setFocusedReportId(null);
+      setFocusedRescueId(null);
+      setFocusedRegistrationId(null);
+      setTab("feedback");
+      navigate("/lgu?tab=feedback", { replace: true });
     } else {
       setFocusedRescueId(notification.resource_id);
       setFocusedReportId(null);
       setFocusedRegistrationId(null);
+      setFocusedFeedbackId(null);
       setTab("rescue");
       navigate("/lgu?tab=rescue", { replace: true });
     }
@@ -295,6 +329,10 @@ function LguDashboard() {
 
         {tab === "checkin" && (
           <EvacueeCheckIn />
+        )}
+
+        {tab === "feedback" && (
+          <ResidentFeedbackManager centers={centers} focusedFeedbackId={focusedFeedbackId} />
         )}
 
         {tab === "registrations" && <ResidentRegistrations focusRegistrationId={focusedRegistrationId} />}

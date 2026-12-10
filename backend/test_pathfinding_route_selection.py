@@ -8,9 +8,12 @@ from shapely.strtree import STRtree
 
 from services.pathfinding import (
     assess_user_start_access,
+    build_route_options,
+    calculate_alternative_routes_with_edge_snapping,
     calculate_route_with_edge_snapping,
     choose_safe_route,
     describe_fallback_reason,
+    _route_overlap_ratio,
     _route_to_entrance_from_existing_path,
     select_closest_alternative_center,
     select_route_candidates,
@@ -389,6 +392,170 @@ class RouteCandidateSelectionTests(unittest.TestCase):
             self.assertEqual(access["reason"], "blocked_access_road")
             route = calculate_route_with_edge_snapping(10.3894, 124.9806, 10.3910, 124.9828)
             self.assertIsNone(route)
+
+    def _build_multi_corridor_network(self, include_east=True, include_west=True, hazard_on_center=False, huge_detour_west=False):
+        """
+        Build a synthetic Sogod street network from South (s) to North (t) with up to 3 corridors:
+          - Center Ave: straight line s -> t (~330m)
+          - East St:    s -> e1 -> e2 -> t (~450m)
+          - West Blvd:  s -> w1 -> w2 -> t (~520m, or ~2200m if huge_detour_west)
+        """
+        from services.pathfinding import haversine
+
+        G = nx.Graph()
+        sub_segments = []
+        sub_lines = []
+
+        def add_road(u, v, seg_id, name, base_weight=1.0, in_hazard=False):
+            d_km = haversine(u[0], u[1], v[0], v[1])
+            w = d_km * base_weight
+            G.add_edge(
+                u,
+                v,
+                weight=w,
+                length_km=d_km,
+                base_weight=base_weight,
+                in_hazard_zone=in_hazard,
+                is_closed=False,
+                seg_id=seg_id,
+                road_name=name,
+            )
+            line = LineString([(u[1], u[0]), (v[1], v[0])])
+            sub_lines.append(line)
+            sub_segments.append({
+                "u": u,
+                "v": v,
+                "sub_line": line,
+                "seg_id": seg_id,
+                "road_name": name,
+                "base_weight": base_weight,
+                "in_hazard_zone": in_hazard,
+                "is_closed": False,
+            })
+
+        s = (10.3880, 124.9850)
+        t = (10.3910, 124.9850)
+        # Center Ave (~333m)
+        add_road(s, t, 1, "Center Ave", base_weight=8.0 if hazard_on_center else 1.0, in_hazard=hazard_on_center)
+
+        if include_east:
+            e1 = (10.3880, 124.9860)
+            e2 = (10.3910, 124.9860)
+            add_road(s, e1, 2, "East St")
+            add_road(e1, e2, 3, "East St")
+            add_road(e2, t, 4, "East St")
+
+        if include_west:
+            w_lng = 124.9740 if huge_detour_west else 124.9838
+            w1 = (10.3880, w_lng)
+            w2 = (10.3910, w_lng)
+            add_road(s, w1, 5, "West Blvd")
+            add_road(w1, w2, 6, "West Blvd")
+            add_road(w2, t, 7, "West Blvd")
+
+        return {
+            "graph": G,
+            "sub_segments": sub_segments,
+            "sub_lines": sub_lines,
+            "spatial_tree": STRtree(sub_lines),
+            "closed_lines": [],
+            "closed_segments": [],
+            "closed_spatial_tree": None,
+            "largest_cc": set(G.nodes()),
+        }
+
+    def test_multi_corridor_network_returns_recommended_plus_two_distinct_alternatives(self):
+        fake_net = self._build_multi_corridor_network(include_east=True, include_west=True)
+        with patch("services.pathfinding.get_road_network", return_value=fake_net):
+            primary = calculate_route_with_edge_snapping(10.3880, 124.9850, 10.3910, 124.9850)
+            self.assertIsNotNone(primary)
+            primary_ent = {
+                "index": 1,
+                "name": "Entrance 1",
+                "latitude": 10.3910,
+                "longitude": 124.9850,
+                "snap_distance_meters": 0.0,
+                "nearest_road": "Center Ave",
+                "route": primary,
+            }
+            options = build_route_options(primary_ent, [primary_ent], 10.3880, 124.9850)
+
+        self.assertEqual(len(options), 3)
+        self.assertEqual([o["id"] for o in options], ["primary", "alt-1", "alt-2"])
+        self.assertEqual(options[0]["via_road"], "Center Ave")
+        self.assertEqual({options[1]["via_road"], options[2]["via_road"]}, {"East St", "West Blvd"})
+        self.assertLessEqual(_route_overlap_ratio(options[0], options[1]), 0.75)
+        self.assertLessEqual(_route_overlap_ratio(options[0], options[2]), 0.75)
+        self.assertLessEqual(_route_overlap_ratio(options[1], options[2]), 0.75)
+        self.assertGreater(options[1]["delta_distance_meters"], 0)
+
+    def test_single_corridor_returns_only_primary_with_no_fake_alternatives(self):
+        fake_net = self._build_multi_corridor_network(include_east=False, include_west=False)
+        with patch("services.pathfinding.get_road_network", return_value=fake_net):
+            primary = calculate_route_with_edge_snapping(10.3880, 124.9850, 10.3910, 124.9850)
+            alts = calculate_alternative_routes_with_edge_snapping(
+                10.3880, 124.9850, 10.3910, 124.9850, primary_route=primary
+            )
+        self.assertEqual(alts, [])
+
+    def test_excessive_detour_alternative_is_filtered_out(self):
+        fake_net = self._build_multi_corridor_network(
+            include_east=True, include_west=True, huge_detour_west=True
+        )
+        with patch("services.pathfinding.get_road_network", return_value=fake_net):
+            primary = calculate_route_with_edge_snapping(10.3880, 124.9850, 10.3910, 124.9850)
+            primary_ent = {
+                "index": 1,
+                "name": "Entrance 1",
+                "latitude": 10.3910,
+                "longitude": 124.9850,
+                "snap_distance_meters": 0.0,
+                "nearest_road": "Center Ave",
+                "route": primary,
+            }
+            options = build_route_options(primary_ent, [primary_ent], 10.3880, 124.9850)
+
+        # East St (~550m) kept; West Blvd (~2700m) rejected by detour cap
+        self.assertEqual(len(options), 2)
+        self.assertEqual(options[1]["via_road"], "East St")
+
+    def test_hazard_zone_flag_and_multi_entrance_alternative_included(self):
+        fake_net = self._build_multi_corridor_network(
+            include_east=True, include_west=False, hazard_on_center=True
+        )
+        with patch("services.pathfinding.get_road_network", return_value=fake_net):
+            # Because Center Ave has 8x hazard penalty, Dijkstra chooses hazard-free East St as primary!
+            primary = calculate_route_with_edge_snapping(10.3880, 124.9850, 10.3910, 124.9850)
+            self.assertFalse(primary["passes_hazard_zone"])
+            ent1 = {
+                "index": 1,
+                "name": "Entrance 1",
+                "latitude": 10.3910,
+                "longitude": 124.9850,
+                "snap_distance_meters": 0.0,
+                "nearest_road": "East St",
+                "route": primary,
+            }
+            # Simulate a second entrance at the southern end of East St (e1) with a distinct short approach
+            ent2_route = calculate_route_with_edge_snapping(10.3880, 124.9850, 10.3910, 124.9860)
+            ent2 = {
+                "index": 2,
+                "name": "Entrance 2",
+                "latitude": 10.3910,
+                "longitude": 124.9860,
+                "snap_distance_meters": 0.0,
+                "nearest_road": "East St",
+                "route": ent2_route,
+            }
+            options = build_route_options(ent1, [ent1, ent2], 10.3880, 124.9850)
+
+        self.assertGreaterEqual(len(options), 2)
+        self.assertFalse(options[0]["passes_hazard_zone"])
+        # The penalized Center Ave alternative carries passes_hazard_zone=True
+        center_opt = next((o for o in options if o["via_road"] == "Center Ave"), None)
+        self.assertIsNotNone(center_opt)
+        self.assertTrue(center_opt["passes_hazard_zone"])
+        self.assertGreater(center_opt["hazard_distance_meters"], 0.0)
 
 
 if __name__ == "__main__":

@@ -7,11 +7,21 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import { api, BASE_URL } from "../../services/api";
 import HazardReportModal from "../../components/HazardReportModal/HazardReportModal";
 import RescueAlertModal from "../../components/RescueAlertModal/RescueAlertModal";
+import ResidentFeedbackModal from "../../components/ResidentFeedbackModal/ResidentFeedbackModal";
 import NotificationCenter from "../../components/Sidebar/NotificationCenter";
 import { EVAC_SHELTER_ICON_HTML, EvacShelterIcon } from "../../components/DashboardMap/evacShelterIcon";
 import { getCenterCoordinates } from "../../utils/mapCenterCoordinates";
 import { getMappedBuildingsForCenter } from "../../utils/centerBuildings";
 import { getCenterAvailability, getFreeCenterCapacity } from "../../utils/routeCard";
+import {
+  applySelectedRouteOption,
+  formatRouteOptionDelta,
+  formatRouteOptionDistance,
+  formatRouteOptionShortLabel,
+  formatRouteOptionVia,
+  getActiveRouteOption,
+  getRouteOptions,
+} from "../../utils/routeOptions";
 import { applyPublicMapLayerVisibility, simplifyPublicBaseMap } from "../../utils/publicMapLayers";
 import { shouldUpdateRouteArrowAnimation } from "../../utils/routeArrowAnimation.js";
 import { resolveRoomBuilding } from "../../utils/resolveRoomBuilding";
@@ -93,6 +103,7 @@ import {
   faEllipsis,
   faCircle,
   faCircleQuestion,
+  faCommentDots,
   faSpinner,
   faHouseFlag,
   faLayerGroup,
@@ -390,6 +401,10 @@ function ensureArrowImage(map) {
 
 const NAV_CONNECTOR_SOURCE_ID = "evacuation-route-connector";
 const NAV_CONNECTOR_LAYER_ID = "evacuation-route-connector";
+const ALT_ROUTES_SOURCE_ID = "evacuation-route-alternatives";
+const ALT_ROUTES_CASING_LAYER_ID = "evacuation-route-alternatives-casing";
+const ALT_ROUTES_LINE_LAYER_ID = "evacuation-route-alternatives-line";
+const ALT_ROUTES_HIT_LAYER_ID = "evacuation-route-alternatives-hit";
 const NAV_CONNECTOR_GAP_METERS = 5;
 const NAV_MAX_GPS_ACCURACY_METERS = 50;
 const NAV_LOW_PASS_NEW_WEIGHT = 0.6;
@@ -1620,6 +1635,8 @@ const ResidentHome = () => {
     logout();
     setMyCenter(null);
     setMyCenterStatus("idle");
+    setFeedbackModalOpen(false);
+    setFocusedFeedbackId(null);
     setReportConfirmation("Signed out successfully.");
     setTimeout(() => setReportConfirmation(""), 3500);
   };
@@ -1815,10 +1832,18 @@ const ResidentHome = () => {
     }
     : calculatedRouteAvailability;
   const configuredHotline = emergencyContacts.hotlines[0] || null;
+  const [navPathsOpen, setNavPathsOpen] = useState(false);
+  const routeOptions = useMemo(() => getRouteOptions(route), [route]);
+  const activeRouteOption = useMemo(
+    () => getActiveRouteOption(route, route?.selected_route_id),
+    [route],
+  );
+  const handleSelectRouteOptionRef = useRef(null);
 
   useEffect(() => {
     setRouteDetailsOpen(false);
     setOtherCentersOpen(false);
+    setNavPathsOpen(false);
   }, [route?.evacuation_center?.id, route?.alternative_center?.evacuation_center?.id]);
 
   // --------------------------------------------------
@@ -2026,7 +2051,6 @@ const ResidentHome = () => {
   const arrowAnimRef = useRef(null);
   const activeEntranceRef = useRef(null);
   const navigationRemainingMetersRef = useRef(null);
-  const [navigationLocationConfirmation, setNavigationLocationConfirmation] = useState(null);
   const [isCheckingNavigationLocation, setIsCheckingNavigationLocation] = useState(false);
   const checkingNavigationLocationRef = useRef(false);
   const [assistanceLocationConfirmation, setAssistanceLocationConfirmation] = useState(null);
@@ -2058,6 +2082,9 @@ const ResidentHome = () => {
   const [myCenterStatus, setMyCenterStatus] = useState("idle");
   const [roomCardExpanded, setRoomCardExpanded] = useState(false);
   const [myCenterOpen, setMyCenterOpen] = useState(false);
+  const [feedbackModalOpen, setFeedbackModalOpen] = useState(false);
+  const [feedbackModalTab, setFeedbackModalTab] = useState("submit");
+  const [focusedFeedbackId, setFocusedFeedbackId] = useState(null);
   const [lookupName, setLookupName] = useState("");
   const [lookupBarangayId, setLookupBarangayId] = useState("");
   const [lookupBirthdate, setLookupBirthdate] = useState("");
@@ -2768,7 +2795,6 @@ const ResidentHome = () => {
     activeEntranceRef.current = null;
     navigationRemainingMetersRef.current = 0;
     setRoute(null);
-    setNavigationLocationConfirmation(null);
     setNavigationRemainingMeters(0);
     setNavigationRemainingSeconds(0);
     activeWalkingStepRef.current = 0;
@@ -4542,11 +4568,15 @@ const ResidentHome = () => {
       if (map.getLayer(casingLayerId)) map.removeLayer(casingLayerId);
       if (map.getLayer(walkedLayerId)) map.removeLayer(walkedLayerId);
       if (map.getLayer("evacuation-route-flow")) map.removeLayer("evacuation-route-flow");
+      if (map.getLayer(ALT_ROUTES_HIT_LAYER_ID)) map.removeLayer(ALT_ROUTES_HIT_LAYER_ID);
+      if (map.getLayer(ALT_ROUTES_LINE_LAYER_ID)) map.removeLayer(ALT_ROUTES_LINE_LAYER_ID);
+      if (map.getLayer(ALT_ROUTES_CASING_LAYER_ID)) map.removeLayer(ALT_ROUTES_CASING_LAYER_ID);
 
       if (map.getSource("evacuation-route-arrows-source")) {
         map.removeSource("evacuation-route-arrows-source");
       }
       if (map.getSource(NAV_CONNECTOR_SOURCE_ID)) map.removeSource(NAV_CONNECTOR_SOURCE_ID);
+      if (map.getSource(ALT_ROUTES_SOURCE_ID)) map.removeSource(ALT_ROUTES_SOURCE_ID);
       if (map.getSource(sourceId)) map.removeSource(sourceId);
       if (map.getSource(walkedSourceId)) map.removeSource(walkedSourceId);
     } catch (err) {
@@ -4591,7 +4621,122 @@ const ResidentHome = () => {
 
     ensureArrowImage(map);
 
+    const allRouteOptions = getRouteOptions(route);
+    const activeOptionId = route.selected_route_id || allRouteOptions[0]?.id || "primary";
+    const alternativeFeatures = [];
+    const allOptionCoordinates = [...routeCoordinates];
+
+    allRouteOptions.forEach((opt) => {
+      if (String(opt.id) === String(activeOptionId)) return;
+      const optEntrance = opt.chosen_entrance;
+      const optEntranceLatLng =
+        optEntrance && Number.isFinite(Number(optEntrance.latitude)) && Number.isFinite(Number(optEntrance.longitude))
+          ? [Number(optEntrance.latitude), Number(optEntrance.longitude)]
+          : entranceLatLng;
+      const optLocked = buildRoadLockedRouteLngLat(opt.route, optEntranceLatLng);
+      const optCoords =
+        optLocked.length >= 2
+          ? optLocked
+          : buildConnectedRouteLngLat(opt.route, startLatLng, optEntranceLatLng);
+      if (optCoords.length >= 2) {
+        allOptionCoordinates.push(...optCoords);
+        alternativeFeatures.push({
+          type: "Feature",
+          geometry: {
+            type: "LineString",
+            coordinates: optCoords,
+          },
+          properties: {
+            routeOptionId: String(opt.id),
+            label: opt.label || "Alternative",
+            viaRoad: opt.via_road || "",
+          },
+        });
+      }
+    });
+
+    const handleAltRouteClick = (event) => {
+      const clickedId = event?.features?.[0]?.properties?.routeOptionId;
+      if (!clickedId) return;
+      if (event.originalEvent) {
+        event.originalEvent.stopPropagation();
+      }
+      handleSelectRouteOptionRef.current?.(clickedId);
+    };
+    const handleAltRouteEnter = () => {
+      try {
+        map.getCanvas().style.cursor = "pointer";
+      } catch { /* ignore */ }
+    };
+    const handleAltRouteLeave = () => {
+      try {
+        map.getCanvas().style.cursor = "";
+      } catch { /* ignore */ }
+    };
+
     try {
+      const isNarrowScreen = isMobile || (typeof window !== "undefined" && window.innerWidth <= 768);
+      const isNavigatingNow = Boolean(navigationActiveRef.current);
+
+      if (alternativeFeatures.length > 0) {
+        map.addSource(ALT_ROUTES_SOURCE_ID, {
+          type: "geojson",
+          data: {
+            type: "FeatureCollection",
+            features: alternativeFeatures,
+          },
+        });
+
+        map.addLayer({
+          id: ALT_ROUTES_CASING_LAYER_ID,
+          type: "line",
+          source: ALT_ROUTES_SOURCE_ID,
+          layout: {
+            "line-cap": "round",
+            "line-join": "round",
+          },
+          paint: {
+            "line-color": "#1e40af",
+            "line-width": isNavigatingNow ? (isNarrowScreen ? 6 : 6.5) : (isNarrowScreen ? 7.5 : 8.5),
+            "line-opacity": isNavigatingNow ? 0.68 : 0.88,
+          },
+        });
+
+        map.addLayer({
+          id: ALT_ROUTES_LINE_LAYER_ID,
+          type: "line",
+          source: ALT_ROUTES_SOURCE_ID,
+          layout: {
+            "line-cap": "round",
+            "line-join": "round",
+          },
+          paint: {
+            "line-color": "#93c5fd",
+            "line-width": isNavigatingNow ? (isNarrowScreen ? 3.5 : 4) : (isNarrowScreen ? 4.5 : 5.5),
+            "line-opacity": isNavigatingNow ? 0.72 : 0.95,
+          },
+        });
+
+        map.addLayer({
+          id: ALT_ROUTES_HIT_LAYER_ID,
+          type: "line",
+          source: ALT_ROUTES_SOURCE_ID,
+          layout: {
+            "line-cap": "round",
+            "line-join": "round",
+          },
+          paint: {
+            "line-color": "#64748b",
+            "line-width": 22,
+            "line-opacity": 0,
+          },
+        });
+
+        map.on("click", ALT_ROUTES_HIT_LAYER_ID, handleAltRouteClick);
+        map.on("mouseenter", ALT_ROUTES_HIT_LAYER_ID, handleAltRouteEnter);
+        map.on("mouseleave", ALT_ROUTES_HIT_LAYER_ID, handleAltRouteLeave);
+      }
+
       map.addSource(sourceId, {
         type: "geojson",
         data: {
@@ -4632,8 +4777,6 @@ const ResidentHome = () => {
           "line-dasharray": [2, 2],
         },
       });
-
-      const isNarrowScreen = isMobile || (typeof window !== "undefined" && window.innerWidth <= 768);
 
       // White casing behind active route
       map.addLayer({
@@ -4791,7 +4934,7 @@ const ResidentHome = () => {
     destinationMarker.__isUserMarker = false;
     routeMarkersRef.current.push(destinationMarker);
 
-    const coordinates = [destinationCoordinates, ...routeCoordinates];
+    const coordinates = [destinationCoordinates, ...allOptionCoordinates];
     if (coordinates.length > 0 && !navigationActive) {
       const bounds = new mapboxgl.LngLatBounds();
       coordinates.forEach((coordinate) => {
@@ -4816,6 +4959,11 @@ const ResidentHome = () => {
         arrowAnimRef.current = null;
       }
       try {
+        map.off("click", ALT_ROUTES_HIT_LAYER_ID, handleAltRouteClick);
+        map.off("mouseenter", ALT_ROUTES_HIT_LAYER_ID, handleAltRouteEnter);
+        map.off("mouseleave", ALT_ROUTES_HIT_LAYER_ID, handleAltRouteLeave);
+      } catch { /* ignore */ }
+      try {
         if (map.isStyleLoaded()) {
           for (let k = 0; k < 4; k++) {
             if (map.getLayer(`evacuation-route-arrows-${k}`)) {
@@ -4830,12 +4978,44 @@ const ResidentHome = () => {
           if (map.getLayer(layerId)) map.removeLayer(layerId);
           if (map.getLayer(casingLayerId)) map.removeLayer(casingLayerId);
           if (map.getLayer(walkedLayerId)) map.removeLayer(walkedLayerId);
+          if (map.getLayer(ALT_ROUTES_HIT_LAYER_ID)) map.removeLayer(ALT_ROUTES_HIT_LAYER_ID);
+          if (map.getLayer(ALT_ROUTES_LINE_LAYER_ID)) map.removeLayer(ALT_ROUTES_LINE_LAYER_ID);
+          if (map.getLayer(ALT_ROUTES_CASING_LAYER_ID)) map.removeLayer(ALT_ROUTES_CASING_LAYER_ID);
+          if (map.getSource(ALT_ROUTES_SOURCE_ID)) map.removeSource(ALT_ROUTES_SOURCE_ID);
         }
       } catch (err) {
         // ignore
       }
     };
   }, [route, mapLoaded, mapStyle, styleVersion]);
+
+  // Adjust alternative route line prominence cleanly between preview and active walking navigation
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapLoaded) return;
+    if (!navigationActive) {
+      setNavPathsOpen(false);
+    }
+    const isNarrowScreen = isMobile || (typeof window !== "undefined" && window.innerWidth <= 768);
+    try {
+      if (map.getLayer(ALT_ROUTES_LINE_LAYER_ID)) {
+        map.setPaintProperty(ALT_ROUTES_LINE_LAYER_ID, "line-opacity", navigationActive ? 0.72 : 0.95);
+        map.setPaintProperty(
+          ALT_ROUTES_LINE_LAYER_ID,
+          "line-width",
+          navigationActive ? (isNarrowScreen ? 3.5 : 4) : (isNarrowScreen ? 4.5 : 5.5)
+        );
+      }
+      if (map.getLayer(ALT_ROUTES_CASING_LAYER_ID)) {
+        map.setPaintProperty(ALT_ROUTES_CASING_LAYER_ID, "line-opacity", navigationActive ? 0.68 : 0.88);
+        map.setPaintProperty(
+          ALT_ROUTES_CASING_LAYER_ID,
+          "line-width",
+          navigationActive ? (isNarrowScreen ? 6 : 6.5) : (isNarrowScreen ? 7.5 : 8.5)
+        );
+      }
+    } catch { /* ignore */ }
+  }, [navigationActive, mapLoaded, styleVersion, isMobile]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -4961,7 +5141,6 @@ const ResidentHome = () => {
   }
 
   function handleFindRoute(targetCenterId = null) {
-    setNavigationLocationConfirmation(null);
     setAssistanceLocationConfirmation(null);
     arrivalHandledRef.current = false;
     arrivalPromptRef.current = null;
@@ -5120,6 +5299,7 @@ const ResidentHome = () => {
 
           const routeToDisplay = {
             ...result,
+            selected_route_id: "primary",
             _requestedOrigin: loc,
             _requestedCenterId: assignedCenterId,
             route: result.route, // ALWAYS keep the backend route geometry
@@ -5412,7 +5592,6 @@ const ResidentHome = () => {
 
     if (!verifiedLocation) {
       if (!sogodBoundaryRef.current) {
-        setNavigationLocationConfirmation(null);
         setRouteError("Sogod boundary is still loading. Please try again.");
         return;
       }
@@ -5428,7 +5607,6 @@ const ResidentHome = () => {
 
           const boundary = sogodBoundaryRef.current;
           if (!boundary) {
-            setNavigationLocationConfirmation(null);
             setRouteError("Sogod boundary is still loading. Please try again.");
             return;
           }
@@ -5445,7 +5623,6 @@ const ResidentHome = () => {
             !Number.isFinite(checkedLocation.lng) ||
             !isInsideSogodBoundary([checkedLocation.lng, checkedLocation.lat], boundary)
           ) {
-            setNavigationLocationConfirmation(null);
             setRouteError("Walking navigation is available only within Sogod. Choose a starting point inside the boundary.");
             return;
           }
@@ -5456,7 +5633,6 @@ const ResidentHome = () => {
         (error) => {
           checkingNavigationLocationRef.current = false;
           setIsCheckingNavigationLocation(false);
-          setNavigationLocationConfirmation(null);
           setRouteError(
             error?.code === 1
               ? "Allow location access so EvacWay can check whether you are inside Sogod."
@@ -5476,27 +5652,15 @@ const ResidentHome = () => {
       Math.abs(originLat) > 90 ||
       Math.abs(originLng) > 180
     ) {
-      setNavigationLocationConfirmation(null);
       setRouteError("Couldn't confirm your current location. Please try again.");
       return;
     }
-    const navigationOrigin = { ...verifiedLocation, lat: originLat, lng: originLng };
-    const confirmedLocation = navigationLocationConfirmation?.location;
-    const confirmedDistance = confirmedLocation
-      ? getDistanceMeters(
-        [Number(confirmedLocation.lat), Number(confirmedLocation.lng)],
-        [navigationOrigin.lat, navigationOrigin.lng]
-      )
-      : null;
-    const confirmationMatchesCurrentLocation =
-      navigationLocationConfirmation?.route === currentRoute &&
-      Number.isFinite(confirmedDistance) &&
-      confirmedDistance <= NAV_MAX_GPS_ACCURACY_METERS;
-    if (needsLocationConfirmation(navigationOrigin) && !confirmationMatchesCurrentLocation) {
-      setNavigationLocationConfirmation({ location: navigationOrigin, route: currentRoute });
-      return;
-    }
-    setNavigationLocationConfirmation(null);
+    const navigationOrigin =
+      verifiedLocation &&
+      verifiedLocation.lat === originLat &&
+      verifiedLocation.lng === originLng
+        ? verifiedLocation
+        : { ...verifiedLocation, lat: originLat, lng: originLng };
 
     if (navigationWatchIdRef.current != null) {
       navigator.geolocation.clearWatch(navigationWatchIdRef.current);
@@ -6056,6 +6220,7 @@ const ResidentHome = () => {
                     liveMap.getSource("evacuation-route")?.setData(emptyLine);
                     liveMap.getSource("evacuation-route-walked")?.setData(emptyLine);
                     liveMap.getSource("evacuation-route-arrows-source")?.setData({ type: "FeatureCollection", features: [] });
+                    liveMap.getSource(ALT_ROUTES_SOURCE_ID)?.setData({ type: "FeatureCollection", features: [] });
                     removeRouteConnector(liveMap);
                   }
                   if (isTrapped) {
@@ -6088,6 +6253,7 @@ const ResidentHome = () => {
                 const updatedRoute = {
                   ...latestRoute,
                   ...backendResult,
+                  selected_route_id: "primary",
                   _requestedOrigin: { lat: rawLat, lng: rawLng },
                   route: safeRoutePoints, // ALWAYS keep backend hazard-aware route geometry
                   walking_steps: walkingSteps,
@@ -6211,8 +6377,86 @@ const ResidentHome = () => {
   // Clear route
   // --------------------------------------------------
 
+  const handleSelectRouteOption = useCallback((optionId) => {
+    const current = routeDataRef.current;
+    if (!current || current.no_roads_available) return;
+    if (String(current.selected_route_id || "primary") === String(optionId)) {
+      setNavPathsOpen(false);
+      return;
+    }
+
+    const switched = applySelectedRouteOption(current, optionId);
+    if (!switched) return;
+    const nextRoute = {
+      ...switched,
+      walking_steps: [],
+    };
+
+    activeEntranceRef.current = nextRoute.chosen_entrance || null;
+    routeDataRef.current = nextRoute;
+    setRoute(nextRoute);
+    activeWalkingStepRef.current = 0;
+    setActiveWalkingStep(0);
+    setNavPathsOpen(false);
+
+    const remainingMeters =
+      nextRoute.walking_distance_meters ??
+      (nextRoute.distance_km ? nextRoute.distance_km * 1000 : null);
+    const remainingSeconds =
+      nextRoute.walking_duration_seconds ??
+      (nextRoute.estimated_time_min ? nextRoute.estimated_time_min * 60 : null);
+    if (remainingMeters != null) {
+      setNavigationRemainingMeters(remainingMeters);
+      navigationRemainingMetersRef.current = remainingMeters;
+    }
+    if (remainingSeconds != null) {
+      setNavigationRemainingSeconds(remainingSeconds);
+    }
+
+    if (navigationActiveRef.current) {
+      consecutiveOffRouteRef.current = 0;
+      offRouteSinceRef.current = null;
+      const viaLabel = nextRoute.via_road ? ` via ${nextRoute.via_road}` : "";
+      setNavigationStatus(`Switched to ${nextRoute.selected_route_label || "alternative path"}${viaLabel}`);
+    }
+
+    // Best-effort turn-by-turn steps update if Mapbox directions match within 15 m
+    const originObj =
+      (navigationActiveRef.current ? liveUserLocationRef.current : null) ||
+      nextRoute._requestedOrigin ||
+      myLocation;
+    const walkingTarget = nextRoute.chosen_entrance || nextRoute.evacuation_center;
+    if (originObj?.lat != null && originObj?.lng != null && walkingTarget && Array.isArray(nextRoute.route) && nextRoute.route.length >= 2) {
+      getWalkingDirections([originObj.lat, originObj.lng], walkingTarget)
+        .then((walkingDirections) => {
+          if (
+            routeDataRef.current?.selected_route_id !== nextRoute.selected_route_id ||
+            routeDataRef.current?.evacuation_center?.id !== nextRoute.evacuation_center?.id
+          ) {
+            return;
+          }
+          if (
+            walkingDirections &&
+            mapboxRouteMatchesBackend(walkingDirections.route, nextRoute.route, 15.0) &&
+            Array.isArray(walkingDirections.walking_steps)
+          ) {
+            const enriched = {
+              ...routeDataRef.current,
+              walking_steps: walkingDirections.walking_steps,
+            };
+            routeDataRef.current = enriched;
+            setRoute(enriched);
+          }
+        })
+        .catch(() => { /* fallback to generic walking instruction */ });
+    }
+  }, [getWalkingDirections, myLocation]);
+
+  useEffect(() => {
+    handleSelectRouteOptionRef.current = handleSelectRouteOption;
+  }, [handleSelectRouteOption]);
+
   function handleClearRoute() {
-    setNavigationLocationConfirmation(null);
     setAssistanceLocationConfirmation(null);
     stopWalkingNavigation("");
     setRoute(null);
@@ -7544,7 +7788,15 @@ const ResidentHome = () => {
           {isLoggedInResident && (
             <NotificationCenter
               audience="resident"
-              onSelect={() => navigate("/map")}
+              onSelect={(notification) => {
+                if (notification?.resource_type === "resident_feedback") {
+                  setFocusedFeedbackId(notification.resource_id ?? null);
+                  setFeedbackModalTab("history");
+                  setFeedbackModalOpen(true);
+                  return;
+                }
+                navigate("/map");
+              }}
             />
           )}
 
@@ -7611,6 +7863,23 @@ const ResidentHome = () => {
                     </div>
                   )}
                   {isLoggedInResident && <div className="profile-dropdown-divider" aria-hidden="true" />}
+                  {isLoggedInResident && (
+                    <button
+                      type="button"
+                      className="profile-dropdown-logout-btn"
+                      style={{ color: "#1e293b" }}
+                      role="menuitem"
+                      onClick={() => {
+                        setProfileDropdownOpen(false);
+                        setFocusedFeedbackId(null);
+                        setFeedbackModalTab("submit");
+                        setFeedbackModalOpen(true);
+                      }}
+                    >
+                      <FontAwesomeIcon icon={faCommentDots} />
+                      <span>Send Feedback &amp; Needs</span>
+                    </button>
+                  )}
                   {isLoggedInResident && (
                     <button
                       type="button"
@@ -8817,16 +9086,69 @@ const ResidentHome = () => {
                 )}
               </div>
             </div>
-            <button
-              type="button"
-              className="nav-bar-stop-btn"
-              onClick={() => stopWalkingNavigation()}
-              aria-label="End navigation"
-              title="End navigation"
-            >
-              End
-            </button>
+            <div className="nav-bar-actions">
+              {routeOptions.length > 1 && (
+                <button
+                  type="button"
+                  className={`nav-bar-paths-btn ${navPathsOpen ? "is-open" : ""}`}
+                  onClick={() => setNavPathsOpen((open) => !open)}
+                  aria-expanded={navPathsOpen}
+                  aria-label={`Switch walking path (${routeOptions.length} options)`}
+                  title="Switch walking path"
+                >
+                  <FontAwesomeIcon icon={faRoute} aria-hidden="true" />
+                  <span>Paths ({routeOptions.length})</span>
+                </button>
+              )}
+              <button
+                type="button"
+                className="nav-bar-stop-btn"
+                onClick={() => stopWalkingNavigation()}
+                aria-label="End navigation"
+                title="End navigation"
+              >
+                End
+              </button>
+            </div>
           </div>
+
+          {navPathsOpen && routeOptions.length > 1 && (
+            <div className="nav-alt-paths-drawer" role="region" aria-label="Switch evacuation path">
+              {routeOptions.map((opt) => {
+                const isSelected = String(opt.id) === String(activeRouteOption?.id || "primary");
+                const deltaText = formatRouteOptionDelta(opt);
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    className={`nav-alt-path-item ${isSelected ? "is-selected" : ""}`}
+                    onClick={() => handleSelectRouteOption(opt.id)}
+                    aria-pressed={isSelected}
+                  >
+                    <div className="nav-alt-path-top">
+                      <strong>{opt.label}</strong>
+                      <span>
+                        {opt.estimated_time_min ?? "—"} min
+                        {deltaText ? ` (${deltaText})` : ""}
+                      </span>
+                    </div>
+                    <div className="nav-alt-path-sub">
+                      <span>
+                        {formatRouteOptionVia(opt)}
+                        {" · "}
+                        {formatRouteOptionDistance(opt)}
+                      </span>
+                      {opt.passes_hazard_zone ? (
+                        <span className="route-option-badge is-warn">Near hazard</span>
+                      ) : activeRouteOption?.passes_hazard_zone && !opt.passes_hazard_zone ? (
+                        <span className="route-option-badge is-safe">Avoids hazard</span>
+                      ) : null}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
           {blockedRoadWarning && (
             <div
@@ -9070,8 +9392,50 @@ const ResidentHome = () => {
                   {routeNavigationBlockReason}
                 </p>
               )}
-              {!routeNavigationBlockReason && navigationLocationConfirmation?.location === myLocation && navigationLocationConfirmation?.route === route && needsLocationConfirmation(myLocation) && (
-                <p className="route-location-confirmation" role="status">Check your starting point on the map, then confirm to start.</p>
+              {routeOptions.length > 1 && (
+                <div className="route-options-section" role="radiogroup" aria-label="Suggested walking paths">
+                  <div className="route-options-header">
+                    <span>Suggested paths ({routeOptions.length})</span>
+                    <span className="route-options-hint">Tap a path or line on map</span>
+                  </div>
+                  <div className="route-options-list">
+                    {routeOptions.map((opt, idx) => {
+                      const isSelected = String(opt.id) === String(activeRouteOption?.id || "primary");
+                      const deltaText = formatRouteOptionDelta(opt);
+                      const viaText = formatRouteOptionVia(opt);
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={isSelected}
+                          className={`route-option-chip ${isSelected ? "is-selected" : ""}`}
+                          onClick={() => handleSelectRouteOption(opt.id)}
+                          title={`${opt.label} · ${viaText} · ${formatRouteOptionDistance(opt)}`}
+                        >
+                          <div className="route-option-chip-top">
+                            <span className="route-option-label">
+                              {formatRouteOptionShortLabel(opt, idx)}
+                            </span>
+                            <span className="route-option-time">
+                              {opt.estimated_time_min ?? "—"}m
+                            </span>
+                          </div>
+                          <div className="route-option-via">{viaText}</div>
+                          <div className="route-option-meta">
+                            <span>{formatRouteOptionDistance(opt)}</span>
+                            {deltaText && <span className="route-option-delta">{deltaText}</span>}
+                          </div>
+                          {opt.passes_hazard_zone ? (
+                            <span className="route-option-badge is-warn">Hazard</span>
+                          ) : routeOptions[0]?.passes_hazard_zone && !opt.passes_hazard_zone ? (
+                            <span className="route-option-badge is-safe">Safer</span>
+                          ) : null}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
               )}
               <button
                 type="button"
@@ -9087,8 +9451,6 @@ const ResidentHome = () => {
                     ? "Checking location..."
                     : routeNavigationBlockReason
                       ? "Navigation unavailable"
-                      : navigationLocationConfirmation?.location === myLocation && navigationLocationConfirmation?.route === route && needsLocationConfirmation(myLocation)
-                      ? "Confirm and start"
                       : "Start walking navigation"}
                 </span>
               </button>
@@ -9104,6 +9466,7 @@ const ResidentHome = () => {
                   </p>
                   <p className="route-choice-reason">
                     {route.selection_reason || "Shortest reachable walking distance."}
+                    {routeOptions.length <= 1 ? " Only 1 safe open path is currently available." : ""}
                   </p>
                   {route.alternative_center?.evacuation_center?.id != null && (
                     <>
@@ -9328,6 +9691,21 @@ const ResidentHome = () => {
                     <FontAwesomeIcon icon={faRoute} />
                     {isMyCenterUnmapped ? "Find Nearest Mapped Center" : "Find My Center"}
                   </button>
+                  {isLoggedInResident && (
+                    <button
+                      type="button"
+                      className="mc-btn"
+                      onClick={() => {
+                        closeMyCenter();
+                        setFocusedFeedbackId(null);
+                        setFeedbackModalTab("submit");
+                        setFeedbackModalOpen(true);
+                      }}
+                    >
+                      <FontAwesomeIcon icon={faCommentDots} />
+                      Share Feedback / Needs
+                    </button>
+                  )}
                   {!isLoggedInResident && (
                     <button
                       type="button"
@@ -9380,6 +9758,19 @@ const ResidentHome = () => {
                       >
                         <FontAwesomeIcon icon={faRoute} />
                         Find Nearest Center
+                      </button>
+                      <button
+                        type="button"
+                        className="mc-btn"
+                        onClick={() => {
+                          closeMyCenter();
+                          setFocusedFeedbackId(null);
+                          setFeedbackModalTab("submit");
+                          setFeedbackModalOpen(true);
+                        }}
+                      >
+                        <FontAwesomeIcon icon={faCommentDots} />
+                        Share Feedback / Needs
                       </button>
                       <button type="button" className="mc-btn" onClick={closeMyCenter}>Close</button>
                     </div>
@@ -9617,6 +10008,20 @@ const ResidentHome = () => {
             </div>
           </div>
         </PublicMapDialogShell>
+      )}
+
+      {/* Resident Feedback & Needs Modal */}
+      {isLoggedInResident && (
+        <ResidentFeedbackModal
+          isOpen={feedbackModalOpen}
+          onClose={() => setFeedbackModalOpen(false)}
+          initialTab={feedbackModalTab}
+          focusedFeedbackId={focusedFeedbackId}
+          myCenter={myCenter}
+          evacCenters={evacCenters}
+          buildingsGeoJSON={buildingsGeoJSON}
+          isOnline={isOnline}
+        />
       )}
 
       {/* Deep-link / notification opening a saved hazard report */}

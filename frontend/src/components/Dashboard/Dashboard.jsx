@@ -1229,6 +1229,8 @@ function Dashboard() {
       tab = "reports";
     } else if (notification.resource_type === "resident_registration" || notification.resource_type === "resident_account") {
       tab = "registrations";
+    } else if (notification.resource_type === "resident_feedback") {
+      tab = "feedback";
     }
     const params = new URLSearchParams({
       tab,

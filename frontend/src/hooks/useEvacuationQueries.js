@@ -38,6 +38,8 @@ export const queryKeys = {
   users: ["users"],
   notifications: ["notifications"],
   rescueRequests: ["rescue-requests"],
+  residentFeedback: (filters = {}) => ["resident-feedback", "list", filters],
+  myResidentFeedback: ["resident-feedback", "mine"],
 };
 
 export async function invalidateEvacuationQueries(queryClient) {
@@ -375,6 +377,25 @@ export function useRescueRequests(options = {}) {
     queryFn: api.getRescueRequests,
     refetchInterval: 30000,
     refetchIntervalInBackground: false,
+    ...options,
+  });
+}
+
+export function useResidentFeedback(filters = {}, options = {}) {
+  return useQuery({
+    queryKey: queryKeys.residentFeedback(filters),
+    queryFn: () => api.getResidentFeedback(filters),
+    refetchInterval: 30000,
+    refetchIntervalInBackground: false,
+    ...options,
+  });
+}
+
+export function useMyResidentFeedback(options = {}) {
+  return useQuery({
+    queryKey: queryKeys.myResidentFeedback,
+    queryFn: api.getMyResidentFeedback,
+    staleTime: 15000,
     ...options,
   });
 }
